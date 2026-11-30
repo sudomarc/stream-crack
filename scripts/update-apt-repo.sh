@@ -42,8 +42,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
-printf '%s\n' "${STREAMCRACK_GPG_PRIVATE_KEY}" | gpg --batch --import
+PRIVATE_KEY_FILE="${TMP_DIR}/streamcrack-private-key"
+GPG_IMPORT_LOG="${TMP_DIR}/gpg-import.log"
+PRIVATE_KEY_CONTENT="${STREAMCRACK_GPG_PRIVATE_KEY//\\n/$'\n'}"
+printf '%s\n' "${PRIVATE_KEY_CONTENT}" > "${PRIVATE_KEY_FILE}"
 
+if ! gpg --batch --import "${PRIVATE_KEY_FILE}" 2> "${GPG_IMPORT_LOG}"; then
+  DECODED_KEY_FILE="${TMP_DIR}/streamcrack-private-key.base64"
+  if base64 --decode "${PRIVATE_KEY_FILE}" > "${DECODED_KEY_FILE}" 2>/dev/null \
+      && [[ -s "${DECODED_KEY_FILE}" ]] \
+      && gpg --batch --import "${DECODED_KEY_FILE}" 2> "${GPG_IMPORT_LOG}"; then
+    echo "Imported a base64-encoded OpenPGP secret key."
+  else
+    echo "Unable to import STREAMCRACK_GPG_PRIVATE_KEY as an OpenPGP secret key." >&2
+    echo "Store the complete output of gpg --armor --export-secret-keys ${EXPECTED_FINGERPRINT} in that Actions secret." >&2
+    echo "Do not use the public key, a key ID, a passphrase, or a truncated key block." >&2
+    cat "${GPG_IMPORT_LOG}" >&2
+    exit 1
+  fi
+fi
 FINGERPRINT="$(gpg --batch --with-colons --fingerprint --list-secret-keys "${EXPECTED_FINGERPRINT}" \
   | awk -F: '$1 == "fpr" { print toupper($10); exit }')"
 if [[ "${FINGERPRINT}" != "${EXPECTED_FINGERPRINT}" ]]; then
@@ -90,6 +107,7 @@ cp "${INDEX_DIR}/Packages" "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}/Package
 cp "${INDEX_DIR}/Packages.gz" "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}/Packages.gz"
 VALID_UNTIL="$(date -u -R -d '+7 days')"
 
+RELEASE_RAW="${TMP_DIR}/Release"
 apt-ftparchive \
   -o "APT::FTPArchive::Release::Origin=StreamCrack" \
   -o "APT::FTPArchive::Release::Label=StreamCrack" \
@@ -98,16 +116,29 @@ apt-ftparchive \
   -o "APT::FTPArchive::Release::Architectures=${ARCH}" \
   -o "APT::FTPArchive::Release::Components=${COMPONENT}" \
   -o "APT::FTPArchive::Release::Description=StreamCrack signed APT repository" \
-  -o "APT::FTPArchive::Release::Valid-Until=${VALID_UNTIL}" \
-  release "${RELEASE_STAGE}" > "${DIST_DIR}/Release"
+  release "${RELEASE_STAGE}" > "${RELEASE_RAW}"
+
+# apt-ftparchive does not emit Valid-Until from its Release options on all
+# supported APT versions; insert the value explicitly before signing.
+awk -v valid_until="${VALID_UNTIL}" '/^Date:/ { print; print "Valid-Until: " valid_until; inserted=1; next } { print } END { if (!inserted) exit 1 }' \
+  "${RELEASE_RAW}" > "${DIST_DIR}/Release"
 
 grep -q '^SHA256:$' "${DIST_DIR}/Release" || {
   echo "Generated Release file has no SHA256 checksums." >&2
   exit 1
 }
-grep -q "^Architectures: ${ARCH}$" "${DIST_DIR}/Release"
-grep -q "^Components: ${COMPONENT}$" "${DIST_DIR}/Release"
-grep -q '^Valid-Until: ' "${DIST_DIR}/Release"
+grep -q "^Architectures: ${ARCH}$" "${DIST_DIR}/Release" || {
+  echo "Generated Release file has no Architectures field." >&2
+  exit 1
+}
+grep -q "^Components: ${COMPONENT}$" "${DIST_DIR}/Release" || {
+  echo "Generated Release file has no Components field." >&2
+  exit 1
+}
+grep -q "^Valid-Until: ${VALID_UNTIL}$" "${DIST_DIR}/Release" || {
+  echo "Generated Release file has no expected Valid-Until field." >&2
+  exit 1
+}
 
 GPG_ARGS=(--batch --yes --pinentry-mode loopback --local-user "${FINGERPRINT}")
 if [[ -n "${STREAMCRACK_GPG_PASSPHRASE:-}" ]]; then
