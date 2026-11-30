@@ -356,7 +356,7 @@
           <li class="install-step"><span class="install-step-number">2</span><span class="install-step-text">Ajouter le dépôt pour amd64 :<br><code>echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/streamcrack.gpg] https://sudomarc.github.io/stream-crack/apt/ stable main" | sudo tee /etc/apt/sources.list.d/streamcrack.list &gt; /dev/null</code></span></li>
           <li class="install-step"><span class="install-step-number">3</span><span class="install-step-text">Mettre à jour l'index et installer :<br><code>sudo apt update<br>sudo apt install streamcrack</code></span></li>
         </ul>
-        <p class="install-note">Paquet APT publié pour amd64. Le dépôt doit présenter un InRelease signé et des index dont les sommes de contrôle correspondent. En cas d'erreur de signature ou de métadonnées, n'utilisez pas <code>trusted=yes</code> : consultez les <a href="https://github.com/sudomarc/stream-crack/actions/workflows/apt-repository.yml" target="_blank" rel="noopener noreferrer">exécutions du workflow de synchronisation APT</a>.</p>
+        <p class="install-note">Paquet APT publié pour amd64. La signature est produite par le workflow GitHub à partir du secret <code>STREAMCRACK_GPG_PRIVATE_KEY</code> et la publication contrôle les sommes SHA256 ainsi que les deux formats de signature. Si le workflow échoue ou si APT signale des métadonnées faibles, n'utilisez pas <code>trusted=yes</code> : consultez les <a href="https://github.com/sudomarc/stream-crack/actions/workflows/apt-repository.yml" target="_blank" rel="noopener noreferrer">exécutions du workflow de synchronisation APT</a>.</p>
       </article>
       <article class="install-card">
         <div class="install-header">
