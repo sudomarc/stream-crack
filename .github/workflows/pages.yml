@@ -5,12 +5,11 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
-      - 'scripts/update-apt-repo.sh'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   pages: write
   id-token: write
 
@@ -29,35 +28,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: main
-
-      - name: Install APT repository tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y apt-utils dpkg-dev gnupg
-
-      - name: Regenerate and verify signed APT metadata
-        env:
-          STREAMCRACK_GPG_PRIVATE_KEY: ${{ secrets.STREAMCRACK_GPG_PRIVATE_KEY }}
-          STREAMCRACK_GPG_PASSPHRASE: ${{ secrets.STREAMCRACK_GPG_PASSPHRASE }}
-          STREAMCRACK_APT_DIST: stable
-          STREAMCRACK_APT_COMPONENT: main
-          STREAMCRACK_APT_ARCH: amd64
-          STREAMCRACK_GPG_FINGERPRINT: 361DDF0982AD17A93042ED2795595FE84A3EA8A5
-        run: |
-          if [[ -z "${STREAMCRACK_GPG_PRIVATE_KEY}" ]]; then
-            echo "::warning::STREAMCRACK_GPG_PRIVATE_KEY is not configured; APT metadata was not regenerated."
-            exit 0
-          fi
-
-          bash scripts/update-apt-repo.sh
-
-          if ! git diff --quiet -- docs/apt; then
-            git config user.name "StreamCrack Release Bot"
-            git config user.email "release@streamcrack.example.org"
-            git add docs/apt/
-            git commit -m "chore(apt): regenerate signed repository metadata"
-            git push origin HEAD:main
-          fi
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
