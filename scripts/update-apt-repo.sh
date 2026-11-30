@@ -44,7 +44,10 @@ trap cleanup EXIT
 
 PRIVATE_KEY_FILE="${TMP_DIR}/streamcrack-private-key"
 GPG_IMPORT_LOG="${TMP_DIR}/gpg-import.log"
-printf '%s\n' "${STREAMCRACK_GPG_PRIVATE_KEY}" > "${PRIVATE_KEY_FILE}"
+case "${STREAMCRACK_GPG_PRIVATE_KEY}" in
+  *'\n'*) printf '%b' "\${STREAMCRACK_GPG_PRIVATE_KEY}" > "\${PRIVATE_KEY_FILE}" ;;
+  *) printf '%s\n' "${STREAMCRACK_GPG_PRIVATE_KEY}" > "${PRIVATE_KEY_FILE}" ;;
+esac
 
 if ! gpg --batch --import "${PRIVATE_KEY_FILE}" 2> "${GPG_IMPORT_LOG}"; then
   DECODED_KEY_FILE="${TMP_DIR}/streamcrack-private-key.base64"
