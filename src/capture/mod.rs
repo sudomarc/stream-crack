@@ -11,6 +11,6 @@ mod pcapng;
 mod reader;
 
 pub use eapol::{
-    extract_beacon_bssid_ssid, extract_from_packet, extract_handshakes, EapolCandidate,
+    EapolCandidate, extract_beacon_bssid_ssid, extract_from_packet, extract_handshakes,
 };
 pub use reader::{CaptureFormat, CaptureReader, PacketRecord};

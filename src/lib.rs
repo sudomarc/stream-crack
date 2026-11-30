@@ -21,8 +21,8 @@ pub use app::{inspect, run};
 pub use cli::Cli;
 pub use config::{Config, Limits};
 pub use domain::{
-    classify_link_type, link_type_name, CaptureFormat, CaptureSummary, Diagnostic, DiagnosticKind,
-    FrameClassification, FrameKind, FrameMetadata,
+    CaptureFormat, CaptureSummary, Diagnostic, DiagnosticKind, FrameClassification, FrameKind,
+    FrameMetadata, classify_link_type, link_type_name,
 };
 pub use engine::{
     CandidateSource, CrackConfig, CrackEngine, CrackOutcome, MaskSource, StdinSource,

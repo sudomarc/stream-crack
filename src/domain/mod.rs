@@ -11,6 +11,6 @@ pub mod wpa2;
 pub use capture::{CaptureFormat, CaptureSummary, InterfaceSummary};
 pub use diagnostics::{Diagnostic, DiagnosticKind};
 pub use frame::{
-    classify_link_type, link_type_name, FrameClassification, FrameKind, FrameMetadata,
+    FrameClassification, FrameKind, FrameMetadata, classify_link_type, link_type_name,
 };
 pub use wpa2::{CrackResult, Handshake, MacAddr, Nonce, PskCandidate};

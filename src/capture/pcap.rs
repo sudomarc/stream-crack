@@ -8,7 +8,7 @@
 
 use std::io::{Read, Seek};
 
-use super::reader::{read_bounded, ByteOrder, PacketRecord};
+use super::reader::{ByteOrder, PacketRecord, read_bounded};
 use crate::config::Limits;
 use crate::domain::Diagnostic;
 use crate::error::{Error, Result};
