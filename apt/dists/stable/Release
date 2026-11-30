@@ -1,17 +1,17 @@
-Origin: StreamCrack
-Label: StreamCrack
-Suite: stable
-Codename: stable
-Architectures: amd64
-Components: main
-Description: StreamCrack APT repository
-Date: 2026-11-28T00:00:00Z
-0c93e9b04d6fdfd08f7928c13141260d  dists/stable/main/binary-amd64/Packages
-9c1317e6a8a9f890edda104a0fb90158  dists/stable/main/binary-amd64/Packages.gz
-7fa4bdaa62434d7cb3ddf3ae71ea70d1  pool/main/s/streamcrack/streamcrack_0.1.0-1_amd64.deb
-fb00f8369d23065d4af30bffbd69fec449f38b69  dists/stable/main/binary-amd64/Packages
-2b92e7f32f85a77b715b22573900de29223f5af0  dists/stable/main/binary-amd64/Packages.gz
-14628e780f02fe5f9393af9da79c791d6a369af0  pool/main/s/streamcrack/streamcrack_0.1.0-1_amd64.deb
-a34aa07167fce8d55c225a961462096333754ce52b71270abeb9c5b8828b40c5  dists/stable/main/binary-amd64/Packages
-4affeb0b52be0367bf0bd62401f6d5e3cc9f5efef3e5a9824f001890b05f1f51  dists/stable/main/binary-amd64/Packages.gz
-07d122c2736dc71c29dffc260bb56c68ffde88a25c1ad26489e2af5e16fa0af2  pool/main/s/streamcrack/streamcrack_0.1.0-1_amd64.deb
+Date: Mon, 30 Nov 2026 04:23:16 +0000
+MD5Sum:
+ 295d28bdd6f11e8122ad65c62b7a25c5               38 Release
+ cad111ff80400854481021ecd5d73189              946 main/binary-amd64/Packages
+ c67c85f17da605092ca2db2006b4dc18              608 main/binary-amd64/Packages.gz
+SHA1:
+ d3ace63afb08532410cbabe44ba82bd2778896c5               38 Release
+ f4c33b6535d5ace175b61f0d218e1b660a11de1a              946 main/binary-amd64/Packages
+ 6cea99295b240ea385001d5def79d938f4ea165a              608 main/binary-amd64/Packages.gz
+SHA256:
+ 55507294a6206b70c284167b5ca3fd1c49f3c50f11c87e1a571c111cce2a6bda               38 Release
+ 869d170ae24739fc723422f735d9fb2979ee40db392b8573d114cd6ac8891a88              946 main/binary-amd64/Packages
+ 63ec4ce3b7e44826378b30dfc484bdf64fca002e70a4e5abe509acef33db619c              608 main/binary-amd64/Packages.gz
+SHA512:
+ 1c163254102c963ce8c0361ec9945ebd3422854eabf8687b5ca60bed280319e801f5c3e92035ce941fe950924ef9bb2285019b65480957ef9a4760a5fbe93699               38 Release
+ ee9c76de65e000eff18aea1e591adc871b94db871c33ca85c11f91d184d503eb3255f6958cf5fb7ebcae54e3c8d7f89a75e7b1b58e3f37c071e33c7f1dccb8eb              946 main/binary-amd64/Packages
+ 1474452b7982b5645d26b8ab8ccff44bfa3676c57502e1958fe70f6751e85c9ace6ea2fde2db4a0043bbbee2d97c2463f9dc98c9863479b4d5e1179045b568ee              608 main/binary-amd64/Packages.gz
