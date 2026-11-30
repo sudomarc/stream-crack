@@ -132,10 +132,7 @@ pub fn run(result: Result<CaptureSummary, Error>) -> std::io::Result<()> {
 
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
-                if key.kind != KeyEventKind::Press {
-                    continue;
-                }
-                if handle_key(key, &mut app) {
+                if key.kind == KeyEventKind::Press && handle_key(key, &mut app) {
                     break Ok(());
                 }
             }

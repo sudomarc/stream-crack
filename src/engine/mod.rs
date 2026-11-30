@@ -414,9 +414,9 @@ mod tests {
         let path = dir.join(format!("wc-test-{}.txt", std::process::id()));
         {
             let mut f = File::create(&path).unwrap();
-            writeln!(f, "").unwrap();
+            write!(f, "\n").unwrap();
             writeln!(f, "alpha").unwrap();
-            writeln!(f, "").unwrap();
+            write!(f, "\n").unwrap();
             writeln!(f, "beta").unwrap();
             writeln!(f, "{}", "x".repeat(100)).unwrap();
             writeln!(f, "gamma").unwrap();
