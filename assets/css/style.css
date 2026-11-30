@@ -696,7 +696,13 @@ code, pre { font-family: var(--font-mono); font-size: 0.875em; }
 
 .install-step { display: flex; gap: var(--space-3); font-size: 0.8125rem; }
 .install-step-number { width: 24px; height: 24px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: var(--color-surface-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: 0.75rem; font-weight: 600; color: var(--color-text-muted); }
-.install-step-text { color: var(--color-text); line-height: 1.5; }
+.install-step-text { display: block; flex: 1; min-width: 0; color: var(--color-text); line-height: 1.5; }
+.install-command { margin-top: var(--space-2); }
+.install-command pre { padding: var(--space-3); }
+.install-command pre code { display: block; white-space: pre; background: transparent; padding: 0; border-radius: 0; font-size: 0.8125rem; }
+.copy-btn:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.copy-btn:disabled { cursor: wait; opacity: 0.7; }
+.copy-btn.copy-failed { color: var(--color-text); border-color: var(--color-border-hover); }
 .install-step-text code { background: var(--color-code-bg); padding: 1px 6px; border-radius: var(--radius-sm); font-size: 0.85em; }
 
 .install-note { font-size: 0.75rem; color: var(--color-text-muted-2); margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--color-border); }
