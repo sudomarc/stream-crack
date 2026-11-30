@@ -120,9 +120,20 @@ jobs:
           tag_name: ${{ steps.tag.outputs.tag }}
           files: ${{ steps.tag.outputs.deb_file }}
 
+      - name: Check whether APT signing is configured
+        id: apt_signing
+        env:
+          STREAMCRACK_SIGNING_KEY: ${{ secrets.STREAMCRACK_GPG_PRIVATE_KEY }}
+        run: |
+          if [[ -n "${STREAMCRACK_SIGNING_KEY}" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Refresh signed APT repository
         id: apt
-        if: env.STREAMCRACK_GPG_PRIVATE_KEY != ''
+        if: steps.apt_signing.outputs.enabled == 'true'
         env:
           STREAMCRACK_GPG_PRIVATE_KEY: ${{ secrets.STREAMCRACK_GPG_PRIVATE_KEY }}
           STREAMCRACK_GPG_PASSPHRASE: ${{ secrets.STREAMCRACK_GPG_PASSPHRASE }}
@@ -151,7 +162,7 @@ jobs:
           git push origin HEAD:main
 
       - name: Warn when APT signing is not configured
-        if: env.STREAMCRACK_GPG_PRIVATE_KEY == ''
+        if: steps.apt_signing.outputs.enabled != 'true'
         run: echo "::warning::STREAMCRACK_GPG_PRIVATE_KEY is missing; the .deb release was published but the APT repository was not updated."
 
       - name: Setup Pages
