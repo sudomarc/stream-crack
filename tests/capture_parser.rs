@@ -112,9 +112,11 @@ fn truncated_packet_header_is_rejected() {
     let path = write_fixture("truncated-packet-header", &bytes);
     let limits = default_limits();
     let records = read_all(&path, &limits);
-    assert!(records
-        .into_iter()
-        .any(|r| matches!(r, Err(Error::MalformedCapture { .. }))));
+    assert!(
+        records
+            .into_iter()
+            .any(|r| matches!(r, Err(Error::MalformedCapture { .. })))
+    );
 }
 
 #[test]
@@ -123,9 +125,11 @@ fn packet_larger_than_limit_is_rejected() {
     let mut limits = default_limits();
     limits.max_packet_size = 10;
     let records = read_all(&path, &limits);
-    assert!(records
-        .into_iter()
-        .any(|r| matches!(r, Err(Error::LimitExceeded { .. }))));
+    assert!(
+        records
+            .into_iter()
+            .any(|r| matches!(r, Err(Error::LimitExceeded { .. })))
+    );
 }
 
 #[test]
@@ -202,10 +206,12 @@ fn pcap_inconsistent_lengths_is_a_diagnostic_not_an_error() {
         .collect::<Result<Vec<_>, _>>()
         .expect("reader errored");
 
-    assert!(reader
-        .diagnostics()
-        .iter()
-        .any(|d| matches!(d.kind, DiagnosticKind::InconsistentLengths)));
+    assert!(
+        reader
+            .diagnostics()
+            .iter()
+            .any(|d| matches!(d.kind, DiagnosticKind::InconsistentLengths))
+    );
 }
 
 #[test]
