@@ -16,17 +16,3 @@ fuzz_target!(|data: &[u8]| {
         while let Ok(Some(_)) = reader.next_packet() {}
     }
 });
-
-// For direct execution (manual testing)
-fn main() {
-    use std::io::{self, Read};
-
-    let mut data = Vec::new();
-    io::stdin().read_to_end(&mut data).unwrap();
-
-    let limits = Limits::default();
-    let cursor = Cursor::new(data);
-    if let Ok(mut reader) = CaptureReader::new(cursor, &limits) {
-        while let Ok(Some(_)) = reader.next_packet() {}
-    }
-}
