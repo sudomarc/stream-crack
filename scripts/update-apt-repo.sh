@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Rebuild and sign the StreamCrack APT repository from the packages in docs/apt/pool.
+set -Eeuo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+APT_ROOT="${ROOT}/docs/apt"
+DIST="${STREAMCRACK_APT_DIST:-stable}"
+COMPONENT="${STREAMCRACK_APT_COMPONENT:-main}"
+ARCH="${STREAMCRACK_APT_ARCH:-amd64}"
+EXPECTED_FINGERPRINT="${STREAMCRACK_GPG_FINGERPRINT:-361DDF0982AD17A93042ED2795595FE84A3EA8A5}"
+
+: "${STREAMCRACK_GPG_PRIVATE_KEY:?STREAMCRACK_GPG_PRIVATE_KEY is required to sign APT metadata}"
+
+if [[ ! "${DIST}" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+  echo "Invalid APT distribution: ${DIST}" >&2
+  exit 1
+fi
+if [[ ! "${COMPONENT}" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+  echo "Invalid APT component: ${COMPONENT}" >&2
+  exit 1
+fi
+if [[ "${ARCH}" != "amd64" ]]; then
+  echo "This repository currently publishes only amd64 packages (got ${ARCH})." >&2
+  exit 1
+fi
+
+for command in gpg gpgv dpkg-scanpackages apt-ftparchive gzip; do
+  command -v "${command}" >/dev/null 2>&1 || {
+    echo "Required command not found: ${command}" >&2
+    exit 1
+  }
+done
+
+TMP_DIR="$(mktemp -d)"
+GNUPGHOME="${TMP_DIR}/gnupg"
+RELEASE_STAGE="${TMP_DIR}/release-stage"
+PASSPHRASE_FILE="${TMP_DIR}/passphrase"
+mkdir -m 0700 -p "${GNUPGHOME}" "${RELEASE_STAGE}"
+export GNUPGHOME
+cleanup() {
+  rm -rf "${TMP_DIR}"
+}
+trap cleanup EXIT
+
+printf '%s\n' "${STREAMCRACK_GPG_PRIVATE_KEY}" | gpg --batch --import
+
+FINGERPRINT="$(gpg --batch --with-colons --fingerprint --list-secret-keys "${EXPECTED_FINGERPRINT}" \
+  | awk -F: '$1 == "fpr" { print toupper($10); exit }')"
+if [[ "${FINGERPRINT}" != "${EXPECTED_FINGERPRINT}" ]]; then
+  echo "Signing key fingerprint mismatch. Expected ${EXPECTED_FINGERPRINT}; got ${FINGERPRINT:-<not found>}." >&2
+  exit 1
+fi
+
+# Publish an ASCII-armored certificate with the .asc extension. Clients dearmor
+# it locally into the binary keyring format expected by APT.
+gpg --batch --armor --export "${FINGERPRINT}" > "${APT_ROOT}/streamcrack.asc"
+chmod 0644 "${APT_ROOT}/streamcrack.asc"
+gpg --batch --export "${FINGERPRINT}" > "${TMP_DIR}/streamcrack-keyring.gpg"
+
+PACKAGE_DIR="${APT_ROOT}/pool/main/s/streamcrack"
+INDEX_DIR="${APT_ROOT}/dists/${DIST}/${COMPONENT}/binary-${ARCH}"
+DIST_DIR="${APT_ROOT}/dists/${DIST}"
+mkdir -p "${INDEX_DIR}"
+
+if ! find "${PACKAGE_DIR}" -maxdepth 1 -type f -name '*.deb' -print -quit | grep -q .; then
+  echo "No .deb package found in ${PACKAGE_DIR}" >&2
+  exit 1
+fi
+
+cd "${APT_ROOT}"
+dpkg-scanpackages --arch "${ARCH}" "pool/main/s/streamcrack" /dev/null > "${INDEX_DIR}/Packages"
+gzip -n -9 -c "${INDEX_DIR}/Packages" > "${INDEX_DIR}/Packages.gz"
+
+grep -q '^Package: streamcrack$' "${INDEX_DIR}/Packages" || {
+  echo "The generated Packages index does not contain streamcrack." >&2
+  exit 1
+}
+while IFS= read -r filename; do
+  [[ -f "${APT_ROOT}/${filename}" ]] || {
+    echo "Packages index references a missing file: ${filename}" >&2
+    exit 1
+  }
+done < <(awk '$1 == "Filename:" { print $2 }' "${INDEX_DIR}/Packages")
+
+# Generate Release from a clean staging directory containing only the package
+# indexes. This prevents apt-ftparchive from hashing stale Release/InRelease
+# files and creating a self-referential or incomplete metadata document.
+mkdir -p "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}"
+cp "${INDEX_DIR}/Packages" "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}/Packages"
+cp "${INDEX_DIR}/Packages.gz" "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}/Packages.gz"
+VALID_UNTIL="$(date -u -R -d '+7 days')"
+
+apt-ftparchive \
+  -o "APT::FTPArchive::Release::Origin=StreamCrack" \
+  -o "APT::FTPArchive::Release::Label=StreamCrack" \
+  -o "APT::FTPArchive::Release::Suite=${DIST}" \
+  -o "APT::FTPArchive::Release::Codename=${DIST}" \
+  -o "APT::FTPArchive::Release::Architectures=${ARCH}" \
+  -o "APT::FTPArchive::Release::Components=${COMPONENT}" \
+  -o "APT::FTPArchive::Release::Description=StreamCrack signed APT repository" \
+  -o "APT::FTPArchive::Release::Valid-Until=${VALID_UNTIL}" \
+  release "${RELEASE_STAGE}" > "${DIST_DIR}/Release"
+
+grep -q '^SHA256:$' "${DIST_DIR}/Release" || {
+  echo "Generated Release file has no SHA256 checksums." >&2
+  exit 1
+}
+grep -q "^Architectures: ${ARCH}$" "${DIST_DIR}/Release"
+grep -q "^Components: ${COMPONENT}$" "${DIST_DIR}/Release"
+grep -q '^Valid-Until: ' "${DIST_DIR}/Release"
+
+GPG_ARGS=(--batch --yes --pinentry-mode loopback --local-user "${FINGERPRINT}")
+if [[ -n "${STREAMCRACK_GPG_PASSPHRASE:-}" ]]; then
+  printf '%s' "${STREAMCRACK_GPG_PASSPHRASE}" > "${PASSPHRASE_FILE}"
+  chmod 0600 "${PASSPHRASE_FILE}"
+  GPG_ARGS+=(--passphrase-file "${PASSPHRASE_FILE}")
+fi
+
+gpg "${GPG_ARGS[@]}" --armor --clearsign \
+  --output "${DIST_DIR}/InRelease" "${DIST_DIR}/Release"
+gpg "${GPG_ARGS[@]}" --armor --detach-sign \
+  --output "${DIST_DIR}/Release.gpg" "${DIST_DIR}/Release"
+
+# Verify both published signature forms before any commit or deployment.
+gpgv --keyring "${TMP_DIR}/streamcrack-keyring.gpg" "${DIST_DIR}/InRelease"
+gpgv --keyring "${TMP_DIR}/streamcrack-keyring.gpg" \
+  "${DIST_DIR}/Release.gpg" "${DIST_DIR}/Release"
+
+echo "APT repository generated and signatures verified."
+echo "Distribution: ${DIST}; component: ${COMPONENT}; architecture: ${ARCH}"
+awk '/^Package: / || /^Version: / || /^Filename: / { print }' "${INDEX_DIR}/Packages"
