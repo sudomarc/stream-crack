@@ -93,7 +93,19 @@ dpkg-scanpackages --arch "${ARCH}" "pool/main/s/streamcrack" /dev/null > "${INDE
 gzip -n -9 -c "${INDEX_DIR}/Packages" > "${INDEX_DIR}/Packages.gz"
 echo "APT: generated Packages index ($(wc -c < "${INDEX_DIR}/Packages") bytes)."
 
-if ! grep -q '^Package: streamcrack
+if ! grep -q '^Package: streamcrack$' "${INDEX_DIR}/Packages"; then
+  echo "The generated Packages index does not contain streamcrack." >&2
+  cat "${INDEX_DIR}/Packages" >&2
+  exit 1
+fi
+while IFS= read -r filename; do
+  echo "APT: checking indexed package path ${filename}."
+  [[ -f "${APT_ROOT}/${filename}" ]] || {
+    echo "Packages index references a missing file: ${filename}" >&2
+    exit 1
+  }
+done < <(awk '$1 == "Filename:" { print $2 }' "${INDEX_DIR}/Packages")
+echo "APT: package index entries validated."
 
 # Generate Release from a clean staging directory containing only the package
 # indexes. This prevents apt-ftparchive from hashing stale Release/InRelease
@@ -126,7 +138,14 @@ for expected in "Architectures: ${ARCH}" "Components: ${COMPONENT}"; do
     exit 1
   fi
 done
-if ! grep -q '^SHA256:
+if ! grep -q '^SHA256:$' "${DIST_DIR}/Release"; then
+  echo "Generated Release file has no SHA256 checksums." >&2
+  exit 1
+fi
+if ! grep -q '^Valid-Until: ' "${DIST_DIR}/Release"; then
+  echo "Generated Release file has no Valid-Until field." >&2
+  exit 1
+fi
 
 GPG_ARGS=(--batch --yes --pinentry-mode loopback --local-user "${FINGERPRINT}")
 if [[ -n "${STREAMCRACK_GPG_PASSPHRASE:-}" ]]; then
