@@ -20,7 +20,7 @@ concurrency:
 jobs:
   deploy:
     environment:
-      name: github-pages
+      name: streamcrack-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-24.04
     steps:

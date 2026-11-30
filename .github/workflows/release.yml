@@ -16,7 +16,7 @@ jobs:
     container:
       image: ubuntu:22.04
     environment:
-      name: github-pages
+      name: streamcrack-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Prepare Ubuntu 22.04 build container
