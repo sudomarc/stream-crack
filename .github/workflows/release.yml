@@ -168,6 +168,8 @@ jobs:
       - name: Setup Pages
         if: steps.apt.outcome == 'success'
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Upload site artifact
         if: steps.apt.outcome == 'success'
