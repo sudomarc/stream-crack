@@ -10,7 +10,7 @@ use arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
 use std::io::Read;
 use streamcrack::{
-    extract_beacon_bssid_ssid, extract_from_packet, extract_handshakes, PacketRecord,
+    PacketRecord, extract_beacon_bssid_ssid, extract_from_packet, extract_handshakes,
 };
 
 fuzz_target!(|data: &[u8]| {
