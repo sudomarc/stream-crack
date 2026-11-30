@@ -352,9 +352,12 @@
         <h3>Dépôt APT (Debian / Ubuntu)</h3>
         <p class="desc">Installation et mises à jour avec APT. Le dépôt utilise un fichier InRelease signé et une clé dédiée.</p>
         <ul class="install-steps">
-          <li class="install-step"><span class="install-step-number">1</span><span class="install-step-text">Créer le répertoire des clés et importer le certificat public :<br><code>sudo install -d -m 0755 /etc/apt/keyrings<br>curl -fsSL https://sudomarc.github.io/stream-crack/apt/streamcrack.asc | gpg --dearmor | sudo tee /etc/apt/keyrings/streamcrack.gpg &gt; /dev/null<br>sudo chmod 0644 /etc/apt/keyrings/streamcrack.gpg</code></span></li>
-          <li class="install-step"><span class="install-step-number">2</span><span class="install-step-text">Ajouter le dépôt pour amd64 :<br><code>echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/streamcrack.gpg] https://sudomarc.github.io/stream-crack/apt/ stable main" | sudo tee /etc/apt/sources.list.d/streamcrack.list &gt; /dev/null</code></span></li>
-          <li class="install-step"><span class="install-step-number">3</span><span class="install-step-text">Mettre à jour l'index et installer :<br><code>sudo apt update<br>sudo apt install streamcrack</code></span></li>
+          <li class="install-step"><span class="install-step-number">1</span><div class="install-step-text">Créer le répertoire des clés et importer le certificat public :<div class="code-block install-command"><div class="code-block-header"><span>Commandes</span><button type="button" class="copy-btn" data-copy-target="#install-command-1" aria-label="Copier les commandes de cette étape">Copier</button></div><pre id="install-command-1"><code>sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://sudomarc.github.io/stream-crack/apt/streamcrack.asc | gpg --dearmor | sudo tee /etc/apt/keyrings/streamcrack.gpg &gt; /dev/null
+sudo chmod 0644 /etc/apt/keyrings/streamcrack.gpg</code></pre></div></div></li>
+          <li class="install-step"><span class="install-step-number">2</span><div class="install-step-text">Ajouter le dépôt pour amd64 :<div class="code-block install-command"><div class="code-block-header"><span>Commandes</span><button type="button" class="copy-btn" data-copy-target="#install-command-2" aria-label="Copier les commandes de cette étape">Copier</button></div><pre id="install-command-2"><code>echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/streamcrack.gpg] https://sudomarc.github.io/stream-crack/apt/ stable main" | sudo tee /etc/apt/sources.list.d/streamcrack.list &gt; /dev/null</code></pre></div></div></li>
+          <li class="install-step"><span class="install-step-number">3</span><div class="install-step-text">Mettre à jour l'index et installer :<div class="code-block install-command"><div class="code-block-header"><span>Commandes</span><button type="button" class="copy-btn" data-copy-target="#install-command-3" aria-label="Copier les commandes de cette étape">Copier</button></div><pre id="install-command-3"><code>sudo apt update
+sudo apt install streamcrack</code></pre></div></div></li>
         </ul>
         <p class="install-note">Paquet APT publié pour amd64. La signature est produite par le workflow GitHub à partir du secret <code>STREAMCRACK_GPG_PRIVATE_KEY</code> et la publication contrôle les sommes SHA256 ainsi que les deux formats de signature. Si le workflow échoue ou si APT signale des métadonnées faibles, n'utilisez pas <code>trusted=yes</code> : consultez les <a href="https://github.com/sudomarc/stream-crack/actions/workflows/apt-repository.yml" target="_blank" rel="noopener noreferrer">exécutions du workflow de synchronisation APT</a>.</p>
       </article>
@@ -366,8 +369,8 @@
         <h3>Téléchargement direct</h3>
         <p class="desc">Télécharger le paquet amd64 publié dans le dépôt APT, puis l'installer avec APT afin de résoudre ses dépendances.</p>
         <ul class="install-steps">
-          <li class="install-step"><span class="install-step-number">1</span><span class="install-step-text">Télécharger le paquet de la version 1.0.3 :<br><code>curl -fL -o streamcrack_1.0.3-1_amd64.deb https://sudomarc.github.io/stream-crack/apt/pool/main/s/streamcrack/streamcrack_1.0.3-1_amd64.deb</code></span></li>
-          <li class="install-step"><span class="install-step-number">2</span><span class="install-step-text">Installer le paquet local :<br><code>sudo apt install ./streamcrack_1.0.3-1_amd64.deb</code></span></li>
+          <li class="install-step"><span class="install-step-number">1</span><div class="install-step-text">Télécharger le paquet de la version 1.0.3 :<div class="code-block install-command"><div class="code-block-header"><span>Commandes</span><button type="button" class="copy-btn" data-copy-target="#install-command-4" aria-label="Copier les commandes de cette étape">Copier</button></div><pre id="install-command-4"><code>curl -fL -o streamcrack_1.0.3-1_amd64.deb https://sudomarc.github.io/stream-crack/apt/pool/main/s/streamcrack/streamcrack_1.0.3-1_amd64.deb</code></pre></div></div></li>
+          <li class="install-step"><span class="install-step-number">2</span><div class="install-step-text">Installer le paquet local :<div class="code-block install-command"><div class="code-block-header"><span>Commandes</span><button type="button" class="copy-btn" data-copy-target="#install-command-5" aria-label="Copier les commandes de cette étape">Copier</button></div><pre id="install-command-5"><code>sudo apt install ./streamcrack_1.0.3-1_amd64.deb</code></pre></div></div></li>
         </ul>
         <p class="install-note">Le nom et l'emplacement ci-dessus correspondent à l'index de paquet publié pour la version 1.0.3. Pour les versions ultérieures, consultez <a href="https://github.com/sudomarc/stream-crack/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a> et le dépôt APT.</p>
       </article>
@@ -379,9 +382,10 @@
         <h3>Compilation depuis les sources</h3>
         <p class="desc">Pour les développeurs et les distributions pour lesquelles aucun paquet précompilé n'est publié.</p>
         <ul class="install-steps">
-          <li class="install-step"><span class="install-step-number">1</span><span class="install-step-text">Installer Git et Rust stable (Rust 1.85 ou plus récent pour l'édition 2024), puis cloner :<br><code>git clone https://github.com/sudomarc/stream-crack.git<br>cd stream-crack</code></span></li>
-          <li class="install-step"><span class="install-step-number">2</span><span class="install-step-text">Compiler en mode release :<br><code>cargo build --release</code></span></li>
-          <li class="install-step"><span class="install-step-number">3</span><span class="install-step-text">Exécuter le binaire :<br><code>./target/release/streamcrack --help</code></span></li>
+          <li class="install-step"><span class="install-step-number">1</span><div class="install-step-text">Installer Git et Rust stable (Rust 1.85 ou plus récent pour l'édition 2024), puis cloner :<div class="code-block install-command"><div class="code-block-header"><span>Commandes</span><button type="button" class="copy-btn" data-copy-target="#install-command-6" aria-label="Copier les commandes de cette étape">Copier</button></div><pre id="install-command-6"><code>git clone https://github.com/sudomarc/stream-crack.git
+cd stream-crack</code></pre></div></div></li>
+          <li class="install-step"><span class="install-step-number">2</span><div class="install-step-text">Compiler en mode release :<div class="code-block install-command"><div class="code-block-header"><span>Commandes</span><button type="button" class="copy-btn" data-copy-target="#install-command-7" aria-label="Copier les commandes de cette étape">Copier</button></div><pre id="install-command-7"><code>cargo build --release</code></pre></div></div></li>
+          <li class="install-step"><span class="install-step-number">3</span><div class="install-step-text">Exécuter le binaire :<div class="code-block install-command"><div class="code-block-header"><span>Commandes</span><button type="button" class="copy-btn" data-copy-target="#install-command-8" aria-label="Copier les commandes de cette étape">Copier</button></div><pre id="install-command-8"><code>./target/release/streamcrack --help</code></pre></div></div></li>
         </ul>
         <p class="install-note">Prérequis : <a href="https://rustup.rs" target="_blank" rel="noopener noreferrer">Rust stable 1.85 ou plus récent</a>. Le crate <code>streamcrack</code> n'est pas publié sur crates.io : <code>cargo install streamcrack</code> n'est donc pas une méthode prise en charge.</p>
       </article>
@@ -775,23 +779,65 @@ gpg --verify /tmp/streamcrack-InRelease
   });
 })();
 
-// Copy code blocks
+// Copy code blocks with a fallback for browsers without Clipboard API access.
 (function() {
+  function fallbackCopy(text) {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    const copied = document.execCommand('copy');
+    textarea.remove();
+    if (!copied) throw new Error('Copy command was rejected');
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).catch(function() {
+        fallbackCopy(text);
+      });
+    }
+    return Promise.resolve().then(function() {
+      fallbackCopy(text);
+    });
+  }
+
   document.addEventListener('click', function(e) {
     const btn = e.target.closest('.copy-btn');
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
+
     const targetId = btn.getAttribute('data-copy-target');
     const target = targetId ? document.querySelector(targetId) : btn.parentElement.nextElementSibling;
     if (!target) return;
+
     const code = target.querySelector('code') || target;
-    navigator.clipboard.writeText(code.textContent).then(function() {
-      const original = btn.textContent;
+    const text = (code.innerText || code.textContent || '').trim();
+    if (!text) return;
+
+    const original = btn.textContent;
+    const originalLabel = btn.getAttribute('aria-label');
+    btn.disabled = true;
+
+    copyText(text).then(function() {
       btn.textContent = 'Copié !';
       btn.classList.add('copied');
+      btn.setAttribute('aria-label', 'Commandes copiées dans le presse-papiers');
+    }).catch(function() {
+      btn.textContent = 'Échec';
+      btn.classList.add('copy-failed');
+      btn.setAttribute('aria-label', 'Échec de la copie. Sélectionnez les commandes manuellement.');
+    }).finally(function() {
+      btn.disabled = false;
       setTimeout(function() {
         btn.textContent = original;
-        btn.classList.remove('copied');
-      }, 1500);
+        btn.classList.remove('copied', 'copy-failed');
+        if (originalLabel) btn.setAttribute('aria-label', originalLabel);
+      }, 2200);
     });
   });
 })();
