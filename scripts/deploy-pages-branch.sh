@@ -23,7 +23,7 @@ if ! git -C "${ROOT}" remote get-url origin >/dev/null 2>&1; then
   exit 1
 fi
 
-git -C "${ROOT}" fetch --no-tags origin "${PUBLISH_BRANCH}"
+git -C "${ROOT}" fetch --no-tags origin "+refs/heads/${PUBLISH_BRANCH}:refs/remotes/origin/${PUBLISH_BRANCH}"
 if ! git -C "${ROOT}" show-ref --verify --quiet "refs/remotes/origin/${PUBLISH_BRANCH}"; then
   echo "Pages source branch does not exist: ${PUBLISH_BRANCH}" >&2
   exit 1
