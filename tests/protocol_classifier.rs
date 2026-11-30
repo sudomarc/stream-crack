@@ -3,7 +3,7 @@
 //! Classifications depend only on link/frame headers; payload bytes are never
 //! inspected.
 
-use streamcrack::domain::{FrameClassification, classify_link_type, link_type_name};
+use streamcrack::domain::{classify_link_type, link_type_name, FrameClassification};
 
 #[test]
 fn dot11_has_pending_decoder() {

@@ -336,15 +336,15 @@ mod tests {
 
     fn eapol_key_m2(nonce: &[u8; 32], mic: &[u8; 16]) -> Vec<u8> {
         let mut body = Vec::new();
-        body.push(2);      // RSN descriptor
+        body.push(2); // RSN descriptor
         body.extend_from_slice(&0u16.to_le_bytes()); // key_info
         body.extend_from_slice(&0u16.to_le_bytes()); // key_length
         body.extend_from_slice(&0u64.to_le_bytes()); // replay counter
-        body.extend_from_slice(nonce);               // key_nonce
-        body.extend_from_slice(&[0u8; 16]);          // key_iv
-        body.extend_from_slice(&[0u8; 8]);           // key_index
-        body.extend_from_slice(&[0u8; 8]);           // key_id
-        body.extend_from_slice(mic);                 // key_mic @ body offset 77
+        body.extend_from_slice(nonce); // key_nonce
+        body.extend_from_slice(&[0u8; 16]); // key_iv
+        body.extend_from_slice(&[0u8; 8]); // key_index
+        body.extend_from_slice(&[0u8; 8]); // key_id
+        body.extend_from_slice(mic); // key_mic @ body offset 77
         body.extend_from_slice(&0u16.to_be_bytes()); // key_data_length = 0
         let mut eapol = Vec::new();
         eapol.push(2); // version
@@ -533,7 +533,9 @@ mod tests {
             s_nonce,
             m2,
         };
-        let candidate = crate::domain::wpa2::PskCandidate { password: password.to_vec() };
+        let candidate = crate::domain::wpa2::PskCandidate {
+            password: password.to_vec(),
+        };
         assert!(matches!(
             crate::crypto::verify_handshake(&handshake, &candidate),
             crate::domain::wpa2::CrackResult::Success { .. }

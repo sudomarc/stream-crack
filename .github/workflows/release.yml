@@ -36,16 +36,20 @@ jobs:
       - name: Build .deb
         id: deb
         run: |
-          TAG=${{ steps.tag.outputs.tag }}_amd64.deb
+          TAG=${{ steps.tag.outputs.tag }}
+          # Extract version from tag (e.g., v0.1.0 -> 0.1.0-1)
+          VERSION=${TAG#v}
+          DEB_VERSION="${VERSION}-1"
+          DEB_FILE="streamcrack_${TAG}_amd64.deb"
           rm -rf pkg/build
           mkdir -p pkg/build/DEBIAN pkg/build/usr/bin pkg/build/usr/share/doc/streamcrack pkg/build/usr/share/man/man1
           cp target/release/streamcrack pkg/build/usr/bin/streamcrack
           chmod 0755 pkg/build/usr/bin/streamcrack
           cp README.md pkg/build/usr/share/doc/streamcrack/README.md
           cp LICENSE pkg/build/usr/share/doc/streamcrack/LICENSE 2>/dev/null || true
-          cat > pkg/build/DEBIAN/control << 'EOF'
+          cat > pkg/build/DEBIAN/control << EOF
 Package: streamcrack
-Version: 0.1.0-1
+Version: ${DEB_VERSION}
 Section: net
 Priority: optional
 Architecture: amd64
@@ -61,8 +65,8 @@ Description: WPA2 Wi-Fi password auditing and recovery tool
  packet injection, or deauthentication.
 Homepage: https://sudomarc.github.io/stream-crack/
 EOF
-          dpkg-deb --build --root-owner-group pkg/build "streamcrack_${TAG}"
-          echo "deb=streamcrack_${TAG}" >> "$GITHUB_OUTPUT"
+          dpkg-deb --build --root-owner-group pkg/build "${DEB_FILE}"
+          echo "deb=${DEB_FILE}" >> "$GITHUB_OUTPUT"
 
       - name: Import GPG key
         if: env.STREAMCRACK_GPG_PRIVATE_KEY != ''
@@ -93,8 +97,9 @@ EOF
 
             ### Direct .deb download
             ```bash
-            curl -LO https://github.com/sudomarc/stream-crack/releases/download/${{ steps.tag.outputs.tag }}/streamcrack_${{ steps.tag.outputs.tag }}_amd64.deb
-            sudo apt install ./streamcrack_${{ steps.tag.outputs.tag }}_amd64.deb
+            VERSION=${{ steps.tag.outputs.tag }} && VERSION=${VERSION#v}
+            curl -LO https://github.com/sudomarc/stream-crack/releases/download/${{ steps.tag.outputs.tag }}/streamcrack_${VERSION}-1_amd64.deb
+            sudo apt install ./streamcrack_${VERSION}-1_amd64.deb
             ```
           draft: false
           prerelease: false

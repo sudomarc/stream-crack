@@ -103,7 +103,12 @@ impl CrackEngine {
                 continue;
             }
 
-            let result = verify_handshake(handshake, &PskCandidate { password: candidate.clone() });
+            let result = verify_handshake(
+                handshake,
+                &PskCandidate {
+                    password: candidate.clone(),
+                },
+            );
             tested += 1;
 
             match result {
@@ -145,7 +150,8 @@ impl WordlistSource {
         let meta = file.metadata()?;
         // Rough line-count hint based on average line length; purely cosmetic.
         let average_line = 16u64;
-        let remaining_hint = (meta.len().saturating_add(average_line - 1) / average_line).min(u64::MAX / 2);
+        let remaining_hint =
+            (meta.len().saturating_add(average_line - 1) / average_line).min(u64::MAX / 2);
         Ok(Self {
             reader: io::BufReader::new(file),
             remaining_hint,
@@ -290,26 +296,18 @@ impl MaskSource {
             }
         }
         if charsets.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "empty mask",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty mask"));
         }
         let mut total: u64 = 1;
         for charset in &charsets {
             total = total.checked_mul(charset.len() as u64).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "mask space overflows u64",
-                )
+                io::Error::new(io::ErrorKind::InvalidInput, "mask space overflows u64")
             })?;
         }
         if total > max_total {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!(
-                    "mask space ({total}) exceeds max_total ({max_total})",
-                ),
+                format!("mask space ({total}) exceeds max_total ({max_total})",),
             ));
         }
 
@@ -361,7 +359,7 @@ impl CandidateSource for MaskSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{pmk_from_psk, compute_ptk, kck_for_ptk, compute_mic};
+    use crate::crypto::{compute_mic, compute_ptk, kck_for_ptk, pmk_from_psk};
     use crate::domain::wpa2::{EapolFrame, Handshake, MacAddr, Nonce, PskCandidate};
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -402,7 +400,9 @@ mod tests {
             s_nonce,
             m2,
         };
-        let candidate = PskCandidate { password: password.to_vec() };
+        let candidate = PskCandidate {
+            password: password.to_vec(),
+        };
         (handshake, candidate)
     }
 
@@ -439,7 +439,10 @@ mod tests {
         let seen: Vec<String> = (0..10)
             .map(|_| String::from_utf8(s.next().unwrap().unwrap()).unwrap())
             .collect();
-        assert_eq!(seen, vec!["a2","a3","a4","a5","a6","a7","a8","a9","b0","b1"]);
+        assert_eq!(
+            seen,
+            vec!["a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "b0", "b1"]
+        );
     }
 
     #[test]
@@ -456,15 +459,12 @@ mod tests {
         let mut source = WordlistSource::open(path.clone()).unwrap();
         let engine = CrackEngine::new(CrackConfig::default());
         let progress_calls = AtomicU64::new(0);
-        let outcome = engine.run(
-            &handshake,
-            &mut source,
-            |tested| {
+        let outcome = engine
+            .run(&handshake, &mut source, |tested| {
                 progress_calls.fetch_add(1, Ordering::Relaxed);
                 tested < 1_000_000
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
         match outcome {
             CrackOutcome::Found { password, tested } => {
                 assert_eq!(password, b"secret");

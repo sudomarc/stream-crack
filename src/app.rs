@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::Write;
 use std::process::ExitCode;
 
-use crate::capture::{CaptureReader, PacketRecord, extract_handshakes};
+use crate::capture::{extract_handshakes, CaptureReader, PacketRecord};
 use crate::cli::Cli;
 use crate::config::Config;
 use crate::domain::classify_link_type;

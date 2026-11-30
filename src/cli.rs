@@ -112,9 +112,7 @@ impl Cli {
                 "-w" | "--wordlist" => {
                     wordlist = Some(PathBuf::from(take_value(&mut args, "--wordlist")?))
                 }
-                s if s.starts_with("--wordlist=") => {
-                    wordlist = Some(PathBuf::from(&s[11..]))
-                }
+                s if s.starts_with("--wordlist=") => wordlist = Some(PathBuf::from(&s[11..])),
                 "-m" | "--mask" => mask = Some(take_value(&mut args, "--mask")?),
                 s if s.starts_with("--mask=") => mask = Some(s[7..].to_string()),
                 s if s.starts_with('-') => return Err(format!("unrecognized argument: {arg}")),

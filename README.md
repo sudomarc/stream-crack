@@ -36,4 +36,4 @@ Exact implementation choices and supported workflows are tracked in the technica
 - Agent instructions: AGENTS.md
 
 ## License
-No license has been selected yet. All rights are reserved by default until a license is added.
+MIT License — see [LICENSE](LICENSE) for details.

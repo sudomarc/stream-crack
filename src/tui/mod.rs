@@ -3,21 +3,19 @@
 //! Renders a keyboard-driven UI over a sanitized capture summary. Only
 //! metadata is ever shown: no packet payloads, keys, or credentials.
 
-use std::io::stdout;
 use crossterm::{
     event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind},
     execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{
     backend::CrosstermBackend,
     layout::{Alignment, Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
-    widgets::{
-        Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, Tabs,
-    },
+    widgets::{Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, Tabs},
     Frame, Terminal,
 };
+use std::io::stdout;
 
 use crate::domain::CaptureSummary;
 use crate::error::Error;
@@ -81,9 +79,7 @@ impl App {
                 screen: Screen::Summary,
                 selected: 0,
                 running: true,
-                status: Some(
-                    "Inspection complete. Press q to quit, ? for help.".to_string(),
-                ),
+                status: Some("Inspection complete. Press q to quit, ? for help.".to_string()),
             },
             Err(err) => Self {
                 summary: None,
@@ -233,41 +229,37 @@ fn draw(f: &mut Frame, app: &App) {
 }
 
 fn draw_title_bar(f: &mut Frame, area: ratatui::layout::Rect, app: &App) {
-    let titles: Vec<ratatui::prelude::Line> = [
-        Screen::Summary,
-        Screen::Frames,
-        Screen::Help,
-    ]
-    .iter()
-    .map(|screen| {
-        let (style, text) = if app.screen == *screen {
-            (
-                Style::default().fg(Color::Black).bg(Color::Cyan),
-                screen.label().to_string(),
-            )
-        } else {
-            (
-                Style::default().fg(Color::White),
-                format!(" {} ", screen.label().trim()),
-            )
-        };
-        ratatui::prelude::Line::styled(text, style)
-    })
-    .collect();
-    let tabs_widget = Tabs::new(titles)
-        .select(app.screen as usize)
-        .block(
-            Block::default()
-                .title(format!(" StreamCrack v{}", env!("CARGO_PKG_VERSION")))
-                .borders(Borders::ALL),
-        );
+    let titles: Vec<ratatui::prelude::Line> = [Screen::Summary, Screen::Frames, Screen::Help]
+        .iter()
+        .map(|screen| {
+            let (style, text) = if app.screen == *screen {
+                (
+                    Style::default().fg(Color::Black).bg(Color::Cyan),
+                    screen.label().to_string(),
+                )
+            } else {
+                (
+                    Style::default().fg(Color::White),
+                    format!(" {} ", screen.label().trim()),
+                )
+            };
+            ratatui::prelude::Line::styled(text, style)
+        })
+        .collect();
+    let tabs_widget = Tabs::new(titles).select(app.screen as usize).block(
+        Block::default()
+            .title(format!(" StreamCrack v{}", env!("CARGO_PKG_VERSION")))
+            .borders(Borders::ALL),
+    );
     f.render_widget(tabs_widget, area);
 }
 
 fn draw_status_bar(f: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     let text = app.status.as_deref().unwrap_or("").to_string();
     let block = Block::default().borders(Borders::ALL).title(" Status ");
-    let para = Paragraph::new(text).block(block).style(Style::default().fg(Color::Yellow));
+    let para = Paragraph::new(text)
+        .block(block)
+        .style(Style::default().fg(Color::Yellow));
     f.render_widget(para, area);
 }
 
@@ -276,7 +268,9 @@ fn draw_summary(f: &mut Frame, area: ratatui::layout::Rect, app: &App) {
         Some(s) => s,
         None => {
             let err = app.error.as_deref().unwrap_or("unknown error");
-            let block = Block::default().title(" Inspection result ").borders(Borders::ALL);
+            let block = Block::default()
+                .title(" Inspection result ")
+                .borders(Borders::ALL);
             let para = Paragraph::new(format!("Inspection failed:\n{err}"))
                 .block(block)
                 .alignment(Alignment::Left);
@@ -287,7 +281,10 @@ fn draw_summary(f: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     };
 
     let mut rows: Vec<Row> = Vec::new();
-    rows.push(Row::new(vec![Cell::from("format"), Cell::from(format!("{:?}", summary.format))]));
+    rows.push(Row::new(vec![
+        Cell::from("format"),
+        Cell::from(format!("{:?}", summary.format)),
+    ]));
     rows.push(Row::new(vec![
         Cell::from("packets"),
         Cell::from(summary.packet_count.to_string()),
@@ -339,7 +336,11 @@ fn draw_summary(f: &mut Frame, area: ratatui::layout::Rect, app: &App) {
         .style(Style::default().fg(Color::Cyan));
     let table = Table::new(rows, widths)
         .header(header_row)
-        .block(Block::default().title(" Capture summary ").borders(Borders::ALL))
+        .block(
+            Block::default()
+                .title(" Capture summary ")
+                .borders(Borders::ALL),
+        )
         .column_spacing(1);
 
     f.render_widget(table, area);
@@ -409,8 +410,11 @@ fn draw_frames(f: &mut Frame, area: ratatui::layout::Rect, app: &App) {
         })
         .collect();
 
-    let header_row = Row::new(header.map(Cell::from))
-        .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
+    let header_row = Row::new(header.map(Cell::from)).style(
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    );
     let selected_label = if summary.frames.is_empty() {
         String::new()
     } else {
@@ -441,7 +445,10 @@ fn draw_help_widget(f: &mut Frame, area: ratatui::layout::Rect) {
         ("?", "Show this help screen"),
         ("", ""),
         ("All data shown is capture metadata only.", ""),
-        ("No packet payloads, keys, or credentials are displayed.", ""),
+        (
+            "No packet payloads, keys, or credentials are displayed.",
+            "",
+        ),
     ];
 
     let items: Vec<ListItem> = lines

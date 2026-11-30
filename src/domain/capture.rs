@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::diagnostics::Diagnostic;
-use super::frame::{FrameMetadata, link_type_name};
+use super::frame::{link_type_name, FrameMetadata};
 
 /// Format of a parsed capture file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

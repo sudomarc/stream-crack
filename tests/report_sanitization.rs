@@ -15,7 +15,8 @@ fn streamcrack_bin() -> String {
         return p;
     }
     // Fall back to the binary cargo just built next to the manifest.
-    let mut path = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let mut path =
+        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     path.push("target");
     path.push("debug");
     path.push("streamcrack");
