@@ -88,19 +88,169 @@ if ! find "${PACKAGE_DIR}" -maxdepth 1 -type f -name '*.deb' -print -quit | grep
 fi
 
 cd "${APT_ROOT}"
+echo "APT: generating Packages index."
 dpkg-scanpackages --arch "${ARCH}" "pool/main/s/streamcrack" /dev/null > "${INDEX_DIR}/Packages"
 gzip -n -9 -c "${INDEX_DIR}/Packages" > "${INDEX_DIR}/Packages.gz"
+echo "APT: generated Packages index ($(wc -c < "${INDEX_DIR}/Packages") bytes)."
 
-grep -q '^Package: streamcrack$' "${INDEX_DIR}/Packages" || {
-  echo "The generated Packages index does not contain streamcrack." >&2
+if ! grep -q '^Package: streamcrack
+
+# Generate Release from a clean staging directory containing only the package
+# indexes. This prevents apt-ftparchive from hashing stale Release/InRelease
+# files and creating a self-referential or incomplete metadata document.
+mkdir -p "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}"
+cp "${INDEX_DIR}/Packages" "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}/Packages"
+cp "${INDEX_DIR}/Packages.gz" "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}/Packages.gz"
+VALID_UNTIL="$(date -u -R -d '+7 days')"
+
+echo "APT: generating Release metadata (valid until ${VALID_UNTIL})."
+if ! apt-ftparchive \
+  -o "APT::FTPArchive::Release::Origin=StreamCrack" \
+  -o "APT::FTPArchive::Release::Label=StreamCrack" \
+  -o "APT::FTPArchive::Release::Suite=${DIST}" \
+  -o "APT::FTPArchive::Release::Codename=${DIST}" \
+  -o "APT::FTPArchive::Release::Architectures=${ARCH}" \
+  -o "APT::FTPArchive::Release::Components=${COMPONENT}" \
+  -o "APT::FTPArchive::Release::Description=StreamCrack signed APT repository" \
+  -o "APT::FTPArchive::Release::Valid-Until=${VALID_UNTIL}" \
+  release "${RELEASE_STAGE}" > "${DIST_DIR}/Release"; then
+  echo "apt-ftparchive failed to generate Release metadata." >&2
   exit 1
-}
+fi
+echo "APT: generated Release metadata:"
+cat "${DIST_DIR}/Release"
+
+for expected in "Architectures: ${ARCH}" "Components: ${COMPONENT}"; do
+  if ! grep -Fqx "${expected}" "${DIST_DIR}/Release"; then
+    echo "Generated Release is missing required field: ${expected}" >&2
+    exit 1
+  fi
+done
+if ! grep -q '^SHA256:
+
+GPG_ARGS=(--batch --yes --pinentry-mode loopback --local-user "${FINGERPRINT}")
+if [[ -n "${STREAMCRACK_GPG_PASSPHRASE:-}" ]]; then
+  printf '%s' "${STREAMCRACK_GPG_PASSPHRASE}" > "${PASSPHRASE_FILE}"
+  chmod 0600 "${PASSPHRASE_FILE}"
+  GPG_ARGS+=(--passphrase-file "${PASSPHRASE_FILE}")
+fi
+
+gpg "${GPG_ARGS[@]}" --armor --clearsign \
+  --output "${DIST_DIR}/InRelease" "${DIST_DIR}/Release"
+gpg "${GPG_ARGS[@]}" --armor --detach-sign \
+  --output "${DIST_DIR}/Release.gpg" "${DIST_DIR}/Release"
+
+# Verify both published signature forms before any commit or deployment.
+gpgv --keyring "${TMP_DIR}/streamcrack-keyring.gpg" "${DIST_DIR}/InRelease"
+gpgv --keyring "${TMP_DIR}/streamcrack-keyring.gpg" \
+  "${DIST_DIR}/Release.gpg" "${DIST_DIR}/Release"
+
+echo "APT repository generated and signatures verified."
+echo "Distribution: ${DIST}; component: ${COMPONENT}; architecture: ${ARCH}"
+awk '/^Package: / || /^Version: / || /^Filename: / { print }' "${INDEX_DIR}/Packages"
+ "${INDEX_DIR}/Packages"; then
+  echo "The generated Packages index does not contain streamcrack." >&2
+  cat "${INDEX_DIR}/Packages" >&2
+  exit 1
+fi
 while IFS= read -r filename; do
+  echo "APT: checking indexed package path ${filename}."
   [[ -f "${APT_ROOT}/${filename}" ]] || {
     echo "Packages index references a missing file: ${filename}" >&2
     exit 1
   }
 done < <(awk '$1 == "Filename:" { print $2 }' "${INDEX_DIR}/Packages")
+echo "APT: package index entries validated."
+
+# Generate Release from a clean staging directory containing only the package
+# indexes. This prevents apt-ftparchive from hashing stale Release/InRelease
+# files and creating a self-referential or incomplete metadata document.
+mkdir -p "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}"
+cp "${INDEX_DIR}/Packages" "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}/Packages"
+cp "${INDEX_DIR}/Packages.gz" "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}/Packages.gz"
+VALID_UNTIL="$(date -u -R -d '+7 days')"
+
+apt-ftparchive \
+  -o "APT::FTPArchive::Release::Origin=StreamCrack" \
+  -o "APT::FTPArchive::Release::Label=StreamCrack" \
+  -o "APT::FTPArchive::Release::Suite=${DIST}" \
+  -o "APT::FTPArchive::Release::Codename=${DIST}" \
+  -o "APT::FTPArchive::Release::Architectures=${ARCH}" \
+  -o "APT::FTPArchive::Release::Components=${COMPONENT}" \
+  -o "APT::FTPArchive::Release::Description=StreamCrack signed APT repository" \
+  -o "APT::FTPArchive::Release::Valid-Until=${VALID_UNTIL}" \
+  release "${RELEASE_STAGE}" > "${DIST_DIR}/Release"
+
+grep -q '^SHA256:$' "${DIST_DIR}/Release" || {
+  echo "Generated Release file has no SHA256 checksums." >&2
+  exit 1
+}
+grep -q "^Architectures: ${ARCH}$" "${DIST_DIR}/Release"
+grep -q "^Components: ${COMPONENT}$" "${DIST_DIR}/Release"
+grep -q '^Valid-Until: ' "${DIST_DIR}/Release"
+
+GPG_ARGS=(--batch --yes --pinentry-mode loopback --local-user "${FINGERPRINT}")
+if [[ -n "${STREAMCRACK_GPG_PASSPHRASE:-}" ]]; then
+  printf '%s' "${STREAMCRACK_GPG_PASSPHRASE}" > "${PASSPHRASE_FILE}"
+  chmod 0600 "${PASSPHRASE_FILE}"
+  GPG_ARGS+=(--passphrase-file "${PASSPHRASE_FILE}")
+fi
+
+gpg "${GPG_ARGS[@]}" --armor --clearsign \
+  --output "${DIST_DIR}/InRelease" "${DIST_DIR}/Release"
+gpg "${GPG_ARGS[@]}" --armor --detach-sign \
+  --output "${DIST_DIR}/Release.gpg" "${DIST_DIR}/Release"
+
+# Verify both published signature forms before any commit or deployment.
+gpgv --keyring "${TMP_DIR}/streamcrack-keyring.gpg" "${DIST_DIR}/InRelease"
+gpgv --keyring "${TMP_DIR}/streamcrack-keyring.gpg" \
+  "${DIST_DIR}/Release.gpg" "${DIST_DIR}/Release"
+
+echo "APT repository generated and signatures verified."
+echo "Distribution: ${DIST}; component: ${COMPONENT}; architecture: ${ARCH}"
+awk '/^Package: / || /^Version: / || /^Filename: / { print }' "${INDEX_DIR}/Packages"
+ "${DIST_DIR}/Release"; then
+  echo "Generated Release file has no SHA256 checksums." >&2
+  exit 1
+fi
+if ! grep -q '^Valid-Until: ' "${DIST_DIR}/Release"; then
+  echo "Generated Release file has no Valid-Until field." >&2
+  exit 1
+fi
+
+GPG_ARGS=(--batch --yes --pinentry-mode loopback --local-user "${FINGERPRINT}")
+if [[ -n "${STREAMCRACK_GPG_PASSPHRASE:-}" ]]; then
+  printf '%s' "${STREAMCRACK_GPG_PASSPHRASE}" > "${PASSPHRASE_FILE}"
+  chmod 0600 "${PASSPHRASE_FILE}"
+  GPG_ARGS+=(--passphrase-file "${PASSPHRASE_FILE}")
+fi
+
+gpg "${GPG_ARGS[@]}" --armor --clearsign \
+  --output "${DIST_DIR}/InRelease" "${DIST_DIR}/Release"
+gpg "${GPG_ARGS[@]}" --armor --detach-sign \
+  --output "${DIST_DIR}/Release.gpg" "${DIST_DIR}/Release"
+
+# Verify both published signature forms before any commit or deployment.
+gpgv --keyring "${TMP_DIR}/streamcrack-keyring.gpg" "${DIST_DIR}/InRelease"
+gpgv --keyring "${TMP_DIR}/streamcrack-keyring.gpg" \
+  "${DIST_DIR}/Release.gpg" "${DIST_DIR}/Release"
+
+echo "APT repository generated and signatures verified."
+echo "Distribution: ${DIST}; component: ${COMPONENT}; architecture: ${ARCH}"
+awk '/^Package: / || /^Version: / || /^Filename: / { print }' "${INDEX_DIR}/Packages"
+ "${INDEX_DIR}/Packages"; then
+  echo "The generated Packages index does not contain streamcrack." >&2
+  cat "${INDEX_DIR}/Packages" >&2
+  exit 1
+fi
+while IFS= read -r filename; do
+  echo "APT: checking indexed package path ${filename}."
+  [[ -f "${APT_ROOT}/${filename}" ]] || {
+    echo "Packages index references a missing file: ${filename}" >&2
+    exit 1
+  }
+done < <(awk '$1 == "Filename:" { print $2 }' "${INDEX_DIR}/Packages")
+echo "APT: package index entries validated."
 
 # Generate Release from a clean staging directory containing only the package
 # indexes. This prevents apt-ftparchive from hashing stale Release/InRelease
