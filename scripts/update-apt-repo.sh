@@ -116,7 +116,8 @@ cp "${INDEX_DIR}/Packages.gz" "${RELEASE_STAGE}/${COMPONENT}/binary-${ARCH}/Pack
 VALID_UNTIL="$(date -u -R -d '+7 days')"
 
 echo "APT: generating Release metadata (valid until ${VALID_UNTIL})."
-if ! apt-ftparchive \
+RELEASE_RAW="${TMP_DIR}/Release"
+apt-ftparchive \
   -o "APT::FTPArchive::Release::Origin=StreamCrack" \
   -o "APT::FTPArchive::Release::Label=StreamCrack" \
   -o "APT::FTPArchive::Release::Suite=${DIST}" \
@@ -124,11 +125,13 @@ if ! apt-ftparchive \
   -o "APT::FTPArchive::Release::Architectures=${ARCH}" \
   -o "APT::FTPArchive::Release::Components=${COMPONENT}" \
   -o "APT::FTPArchive::Release::Description=StreamCrack signed APT repository" \
-  -o "APT::FTPArchive::Release::Valid-Until=${VALID_UNTIL}" \
-  release "${RELEASE_STAGE}" > "${DIST_DIR}/Release"; then
-  echo "apt-ftparchive failed to generate Release metadata." >&2
-  exit 1
-fi
+  release "${RELEASE_STAGE}" > "${RELEASE_RAW}"
+
+# apt-ftparchive does not emit Valid-Until from its Release options on all
+# supported APT versions; insert the value explicitly before signing.
+awk -v valid_until="${VALID_UNTIL}" '/^Date:/ { print; print "Valid-Until: " valid_until; next } { print }' \
+  "${RELEASE_RAW}" > "${DIST_DIR}/Release"
+
 echo "APT: generated Release metadata:"
 cat "${DIST_DIR}/Release"
 
@@ -142,8 +145,8 @@ if ! grep -q '^SHA256:$' "${DIST_DIR}/Release"; then
   echo "Generated Release file has no SHA256 checksums." >&2
   exit 1
 fi
-if ! grep -q '^Valid-Until: ' "${DIST_DIR}/Release"; then
-  echo "Generated Release file has no Valid-Until field." >&2
+if ! grep -q "^Valid-Until: ${VALID_UNTIL}$" "${DIST_DIR}/Release"; then
+  echo "Generated Release file has no expected Valid-Until field." >&2
   exit 1
 fi
 
