@@ -10,7 +10,10 @@ mod pcap;
 mod pcapng;
 mod reader;
 
+#[cfg(feature = "fuzz")]
+pub use eapol::{parse_80211_data, radiotap_header_len};
+
 pub use eapol::{
-    EapolCandidate, extract_beacon_bssid_ssid, extract_from_packet, extract_handshakes,
+    extract_beacon_bssid_ssid, extract_from_packet, extract_handshakes, EapolCandidate,
 };
 pub use reader::{CaptureFormat, CaptureReader, PacketRecord};

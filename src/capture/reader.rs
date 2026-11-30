@@ -9,6 +9,9 @@ use crate::error::{Error, Result};
 use super::pcap::PcapStream;
 use super::pcapng::PcapngStream;
 
+#[cfg(feature = "fuzz")]
+use arbitrary::Arbitrary;
+
 /// Byte order of a capture file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteOrder {
@@ -28,6 +31,7 @@ pub enum CaptureFormat {
 /// `payload` holds exactly `caplen` captured bytes and is bounded by
 /// `limits.max_packet_size`, so no single record can exhaust memory.
 #[derive(Debug)]
+#[cfg_attr(feature = "fuzz", derive(Arbitrary))]
 pub struct PacketRecord {
     /// Zero-based index of this record in the file.
     pub index: u64,

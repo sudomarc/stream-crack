@@ -10,6 +10,8 @@ readme = "README.md"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+arbitrary = { version = "1", features = ["derive"], optional = true }
+libfuzzer-sys = { version = "0.4", optional = true }
 
 # Terminal user interface.
 crossterm = "0.29"
@@ -20,8 +22,45 @@ pbkdf2 = "0.11"
 hmac = "0.12"
 sha1 = "0.10"
 
+[dev-dependencies]
+libfuzzer-sys = "0.4"
+
+[features]
+fuzz = ["arbitrary", "libfuzzer-sys"]
 
 [profile.release]
 opt-level = 2
 
 [workspace]
+
+[[bin]]
+name = "streamcrack"
+path = "src/main.rs"
+
+[[bin]]
+name = "streamcrack-fuzz-pcap"
+path = "fuzz/pcap_fuzz.rs"
+test = false
+bench = false
+required-features = ["fuzz"]
+
+[[bin]]
+name = "streamcrack-fuzz-pcapng"
+path = "fuzz/pcapng_fuzz.rs"
+test = false
+bench = false
+required-features = ["fuzz"]
+
+[[bin]]
+name = "streamcrack-fuzz-80211"
+path = "fuzz/dot11_fuzz.rs"
+test = false
+bench = false
+required-features = ["fuzz"]
+
+[[bin]]
+name = "streamcrack-fuzz-eapol"
+path = "fuzz/eapol_fuzz.rs"
+test = false
+bench = false
+required-features = ["fuzz"]

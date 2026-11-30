@@ -15,6 +15,19 @@ use crate::domain::wpa2::{EapolFrame, Handshake, MacAddr, Nonce};
 use std::collections::HashMap;
 
 /// Radiotap header total length, including all present fields and padding.
+#[cfg(feature = "fuzz")]
+pub fn radiotap_header_len(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 6 {
+        return None;
+    }
+    let len = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
+    if len < 6 || len > bytes.len() {
+        return None;
+    }
+    Some(len)
+}
+
+#[cfg(not(feature = "fuzz"))]
 fn radiotap_header_len(bytes: &[u8]) -> Option<usize> {
     if bytes.len() < 6 {
         return None;
@@ -27,6 +40,19 @@ fn radiotap_header_len(bytes: &[u8]) -> Option<usize> {
 }
 
 /// Parsed enough of an 802.11 data frame to locate its LLC payload.
+#[cfg(feature = "fuzz")]
+pub struct Dot11Data {
+    /// Receiver address.
+    addr1: [u8; 6],
+    /// Transmitter address.
+    addr2: [u8; 6],
+    /// BSSID (usually).
+    addr3: [u8; 6],
+    /// Offset of the LLC SNAP header within the payload.
+    llc_offset: usize,
+}
+
+#[cfg(not(feature = "fuzz"))]
 struct Dot11Data {
     /// Receiver address.
     addr1: [u8; 6],
@@ -38,6 +64,70 @@ struct Dot11Data {
     llc_offset: usize,
 }
 
+#[cfg(feature = "fuzz")]
+pub fn parse_80211_data(payload: &[u8]) -> Option<Dot11Data> {
+    if payload.len() < 24 {
+        return None;
+    }
+
+    let fc = u16::from_le_bytes([payload[0], payload[1]]);
+    let mtype = (fc >> 2) & 0x3;
+    if mtype != 2 {
+        return None; // not a data frame
+    }
+
+    // Byte1 bits: bit0 ToDS, bit1 FromDS, bit7 Order (HT Control present).
+    let to_ds = (fc >> 8) & 1 == 1;
+    let from_ds = (fc >> 9) & 1 == 1;
+    let order = (fc >> 15) & 1 == 1;
+
+    // Subtype: bits 4..7 of byte 0; subtype >= 8 is QoS data (QoS Control present).
+    let subtype = (fc >> 4) & 0xF;
+    let qos = subtype >= 8;
+
+    let mut off = 24; // past FC(2) Dur(2) Addr1(6) Addr2(6) Addr3(6) SeqCtl(2)
+    if to_ds && from_ds {
+        if payload.len() < off + 6 {
+            return None;
+        }
+        off += 6; // Addr4
+    }
+    if qos {
+        if payload.len() < off + 2 {
+            return None;
+        }
+        off += 2; // QoS Control
+    }
+    if order {
+        if payload.len() < off + 4 {
+            return None;
+        }
+        off += 4; // HT Control
+    }
+
+    // LLC SNAP: aa aa 03 00 00 00, then EtherType.
+    if payload.len() < off + 8 {
+        return None;
+    }
+    let snap = &payload[off..off + 6];
+    if snap != [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00] {
+        return None;
+    }
+    let ethertype = u16::from_be_bytes([payload[off + 6], payload[off + 7]]);
+    if ethertype != 0x888E {
+        return None;
+    }
+
+    let llc_offset = off;
+    Some(Dot11Data {
+        addr1: payload[4..10].try_into().ok()?,
+        addr2: payload[10..16].try_into().ok()?,
+        addr3: payload[16..22].try_into().ok()?,
+        llc_offset: llc_offset + 8,
+    })
+}
+
+#[cfg(not(feature = "fuzz"))]
 fn parse_80211_data(payload: &[u8]) -> Option<Dot11Data> {
     if payload.len() < 24 {
         return None;
