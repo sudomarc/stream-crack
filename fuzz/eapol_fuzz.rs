@@ -8,9 +8,8 @@
 use arbitrary::Arbitrary;
 use arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
-use std::io::Read;
 use streamcrack::{
-    extract_beacon_bssid_ssid, extract_from_packet, extract_handshakes, PacketRecord,
+    PacketRecord, extract_beacon_bssid_ssid, extract_from_packet, extract_handshakes,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -20,17 +19,3 @@ fuzz_target!(|data: &[u8]| {
         extract_handshakes(std::slice::from_ref(&record));
     }
 });
-
-// For direct execution (manual testing)
-fn main() {
-    use std::io;
-
-    let mut data = Vec::new();
-    io::stdin().read_to_end(&mut data).unwrap();
-
-    if let Ok(record) = PacketRecord::arbitrary(&mut Unstructured::new(&data)) {
-        extract_from_packet(record.link_type, &record.payload);
-        extract_beacon_bssid_ssid(record.link_type, &record.payload);
-        extract_handshakes(std::slice::from_ref(&record));
-    }
-}

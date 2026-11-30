@@ -63,7 +63,7 @@ fn pcap_file_header(network: u32, snaplen: u32, big_endian: bool) -> [u8; 24] {
     h[0..4].copy_from_slice(&magic_bytes);
     h[4..6].copy_from_slice(&version);
     h[6..8].copy_from_slice(&version); // minor version equals major in our fixtures
-                                       // thiszone (8..12) and sigfigs (12..16) are not interpreted by the reader.
+    // thiszone (8..12) and sigfigs (12..16) are not interpreted by the reader.
     h[16..20].copy_from_slice(&snap);
     h[20..24].copy_from_slice(&net);
     h

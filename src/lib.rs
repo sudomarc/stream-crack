@@ -18,19 +18,19 @@ pub mod error;
 pub mod tui;
 
 pub use app::{inspect, run};
+pub use capture::CaptureReader;
+pub use capture::PacketRecord;
 pub use capture::extract_beacon_bssid_ssid;
 pub use capture::extract_from_packet;
 pub use capture::extract_handshakes;
-pub use capture::CaptureReader;
-pub use capture::PacketRecord;
 pub use cli::Cli;
 pub use config::{Config, Limits};
 
 #[cfg(feature = "fuzz")]
 pub use capture::{parse_80211_data, radiotap_header_len};
 pub use domain::{
-    classify_link_type, link_type_name, CaptureFormat, CaptureSummary, Diagnostic, DiagnosticKind,
-    FrameClassification, FrameKind, FrameMetadata,
+    CaptureFormat, CaptureSummary, Diagnostic, DiagnosticKind, FrameClassification, FrameKind,
+    FrameMetadata, classify_link_type, link_type_name,
 };
 pub use engine::{
     CandidateSource, CrackConfig, CrackEngine, CrackOutcome, MaskSource, StdinSource,
