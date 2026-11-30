@@ -274,7 +274,7 @@
   <div class="container">
     <header class="section-header">
       <h2 id="tui-title">Aperçu de l'interface terminale (TUI)</h2>
-      <p>Interface Ratatui à trois écrans, navigation clavier, données réelles issues des structures du logiciel. Aucune simulation inventée.</p>
+      <p>Aperçu représentatif des trois écrans Ratatui. Les valeurs ci-dessous sont synthétiques et illustrent les champs réellement affichés par le logiciel.</p>
     </header>
 
     <div class="tui-showcase" role="region" aria-label="Démonstration TUI" tabindex="0">
@@ -308,18 +308,18 @@
             </tr>
           </thead>
           <tbody>
-            <tr class="selected"><td>0</td><td>14:22:10.001</td><td>248</td><td>248</td><td>127</td><td><code>Decoded(Beacon)</code></td></tr>
-            <tr><td>1</td><td>14:22:10.102</td><td>192</td><td>192</td><td>127</td><td><code>Decoded(Probe Response)</code></td></tr>
-            <tr><td>2</td><td>14:22:11.005</td><td>256</td><td>256</td><td>127</td><td><code>Decoded(EAPOL-Key M1)</code></td></tr>
-            <tr><td>3</td><td>14:22:11.008</td><td>256</td><td>256</td><td>127</td><td><code>Decoded(EAPOL-Key M2)</code></td></tr>
-            <tr><td>4</td><td>14:22:11.012</td><td>256</td><td>256</td><td>127</td><td><code>Decoded(EAPOL-Key M3)</code></td></tr>
-            <tr><td>5</td><td>14:22:11.015</td><td>256</td><td>256</td><td>127</td><td><code>Decoded(EAPOL-Key M4)</code></td></tr>
-            <tr><td>6</td><td>14:22:12.000</td><td>152</td><td>152</td><td>127</td><td><code>Decoded(Data)</code></td></tr>
+            <tr class="selected"><td>0</td><td>14:22:10.001</td><td>248</td><td>248</td><td>105</td><td><code>DecoderPending(105)</code></td></tr>
+            <tr><td>1</td><td>14:22:10.102</td><td>192</td><td>192</td><td>127</td><td><code>Unknown(127)</code></td></tr>
+            <tr><td>2</td><td>14:22:11.005</td><td>256</td><td>256</td><td>105</td><td><code>DecoderPending(105)</code></td></tr>
+            <tr><td>3</td><td>14:22:11.008</td><td>256</td><td>256</td><td>127</td><td><code>Unknown(127)</code></td></tr>
+            <tr><td>4</td><td>14:22:11.012</td><td>256</td><td>256</td><td>105</td><td><code>DecoderPending(105)</code></td></tr>
+            <tr><td>5</td><td>14:22:11.015</td><td>256</td><td>256</td><td>127</td><td><code>Unknown(127)</code></td></tr>
+            <tr><td>6</td><td>14:22:12.000</td><td>152</td><td>152</td><td>105</td><td><code>DecoderPending(105)</code></td></tr>
             <tr><td>...</td><td>...</td><td>...</td><td>...</td><td>...</td><td>...</td></tr>
             <tr><td>141</td><td>14:23:45.999</td><td>128</td><td>128</td><td>127</td><td><code>Unknown(127)</code></td></tr>
           </tbody>
         </table>
-        <p style="margin-top: 12px; font-size: 0.75rem; color: var(--color-text-muted-2);">↑/↓ ou j/k pour naviguer · Entrée pour détails · Données synthétiques d'exemple</p>
+        <p style="margin-top: 12px; font-size: 0.75rem; color: var(--color-text-muted-2);">j/k ou ↑/↓ pour sélectionner une trame · Données synthétiques d'exemple</p>
       </div>
 
       <div class="tui-panel" role="tabpanel" id="panel-help" aria-labelledby="tab-help" hidden>
@@ -355,8 +355,8 @@
         <h3>Dépôt APT (Debian / Ubuntu)</h3>
         <p class="desc">Installation et mises à jour avec APT. Le dépôt utilise un fichier InRelease signé et une clé dédiée.</p>
         <ul class="install-steps">
-          <li class="install-step"><span class="install-step-number">1</span><span class="install-step-text">Créer le répertoire des clés et importer le certificat public :<br><code>sudo install -d -m 0755 /etc/apt/keyrings<br>curl -fsSL https://sudomarc.github.io/stream-crack/apt/streamcrack.asc | gpg --dearmor | sudo tee /etc/apt/keyrings/streamcrack.gpg &gt; /dev/null<br>sudo chmod 0644 /etc/apt/keyrings/streamcrack.gpg</code></span></li>
-          <li class="install-step"><span class="install-step-number">2</span><span class="install-step-text">Ajouter le dépôt pour amd64 :<br><code>echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/streamcrack.gpg] https://sudomarc.github.io/stream-crack/apt/ stable main" | sudo tee /etc/apt/sources.list.d/streamcrack.list &gt; /dev/null</code></span></li>
+          <li class="install-step"><span class="install-step-number">1</span><span class="install-step-text">Créer le répertoire des clés et importer le certificat public :<br><code>sudo install -d -m 0755 /etc/apt/keyrings<br>curl -fsSL https://sudomarc.github.io/stream-crack/apt/streamcrack.asc | gpg --dearmor | sudo tee /etc/apt/keyrings/streamcrack.asc &gt; /dev/null<br>sudo chmod 0644 /etc/apt/keyrings/streamcrack.asc</code></span></li>
+          <li class="install-step"><span class="install-step-number">2</span><span class="install-step-text">Ajouter le dépôt pour amd64 :<br><code>echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/streamcrack.asc] https://sudomarc.github.io/stream-crack/apt/ stable main" | sudo tee /etc/apt/sources.list.d/streamcrack.list &gt; /dev/null</code></span></li>
           <li class="install-step"><span class="install-step-number">3</span><span class="install-step-text">Mettre à jour l'index et installer :<br><code>sudo apt update<br>sudo apt install streamcrack</code></span></li>
         </ul>
         <p class="install-note">Paquet APT publié pour amd64. Le dépôt doit présenter un InRelease signé et des index dont les sommes de contrôle correspondent. En cas d'erreur de signature ou de métadonnées, n'utilisez pas <code>trusted=yes</code> : consultez les <a href="https://github.com/sudomarc/stream-crack/actions/workflows/apt-repository.yml" target="_blank" rel="noopener noreferrer">exécutions du workflow de synchronisation APT</a>.</p>
@@ -517,10 +517,11 @@
         <button class="copy-btn" data-copy-target="#gpg-verify" aria-label="Copier les commandes">Copier</button>
       </div>
       <pre id="gpg-verify"><code># Importer la clé publique StreamCrack
-gpg --keyserver hkps://keys.openpgp.org --recv-keys 361DDF0982AD17A93042ED2795595FE84A3EA8A5
+curl -fsSL https://sudomarc.github.io/stream-crack/apt/streamcrack.asc | gpg --import
 
 # Vérifier le fichier InRelease du dépôt APT
-curl -fsSL https://sudomarc.github.io/stream-crack/apt/dists/stable/InRelease | gpg --verify
+curl -fsSL https://sudomarc.github.io/stream-crack/apt/dists/stable/InRelease -o /tmp/streamcrack-InRelease
+gpg --verify /tmp/streamcrack-InRelease
 
 # Empreinte (fingerprint) de la clé
 # 361D DF09 82AD 17A9 3042 ED27 9559 5FE8 4A3E A8A5
@@ -541,8 +542,8 @@ curl -fsSL https://sudomarc.github.io/stream-crack/apt/dists/stable/InRelease | 
     <div class="limitations-grid">
       <article class="limitation-card current">
         <span class="limitation-tag tag-implemented">Implémenté</span>
-        <h3>WPA2 4-way Handshake</h3>
-        <p>Extraction complète des 4 messages EAPOL-Key, calcul PMK/PTK/KCK, vérification MIC SHA-1.</p>
+        <h3>Extraction EAPOL WPA2</h3>
+        <p>Regroupement de messages EAPOL-Key compatibles sur une même paire MAC, extraction du SSID si disponible et vérification MIC SHA-1 pour l'audit hors ligne.</p>
       </article>
       <article class="limitation-card current">
         <span class="limitation-tag tag-implemented">Implémenté</span>
