@@ -12,11 +12,20 @@ permissions:
 
 jobs:
   build-and-release:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:22.04
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Prepare Ubuntu 22.04 build container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git pkg-config \
+            dpkg-dev apt-utils gnupg
+
       - name: Checkout tagged source
         uses: actions/checkout@v4
         with:
@@ -48,11 +57,6 @@ jobs:
 
       - name: Build release
         run: cargo build --release --locked
-
-      - name: Install Debian packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y dpkg-dev apt-utils gnupg
 
       - name: Build .deb
         run: |
