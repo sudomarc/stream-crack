@@ -1,6 +1,11 @@
 name: Refresh APT repository
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/apt-repository.yml'
+      - 'scripts/update-apt-repo.sh'
   workflow_dispatch:
 
 permissions:
