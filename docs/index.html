@@ -12,7 +12,7 @@
   <meta property="og:title" content="StreamCrack — Audit et récupération WPA2 Wi-Fi">
   <meta property="og:description" content="Outil open source d'audit de sécurité Wi-Fi WPA2 et de récupération de clés à partir de captures réseau, entièrement hors ligne.">
   <meta property="og:url" content="https://sudomarc.github.io/stream-crack/">
-  <meta property="og:image" content="https://sudomarc.github.io/stream-crack/assets/images/og-image.png">
+  <meta property="og:image" content="https://sudomarc.github.io/stream-crack/assets/images/logo.svg">
   <meta property="og:site_name" content="StreamCrack">
 
   <!-- Twitter Card -->
@@ -148,7 +148,7 @@
       </div>
       <div class="terminal-line">
         <span class="terminal-label">handshake:</span>
-        <span class="terminal-value success">WPA2 4-way détecté (AP: aa:bb:cc:dd:ee:ff)</span>
+        <span class="terminal-value success">Inspection terminée — aucune anomalie</span>
       </div>
       <div class="terminal-line" style="margin-top: 8px;">
         <span class="terminal-dim">[1] Summary  [2] Frames  [3] Help  —  q:quit  Tab:switch  j/k:navigate</span>
@@ -183,7 +183,7 @@
       <article class="feature-card">
         <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
         <h3>Extraction handshake WPA2</h3>
-        <p>Récupération des 4 messages EAPOL-Key d'un handshake 4-way à partir de captures 802.11 (link types 105 et 127). Extraction SSID via balises beacon. Validation MIC intégrée.</p>
+        <p>Identification et regroupement de messages EAPOL-Key compatibles dans les captures 802.11 (link types 105 et 127), avec extraction du SSID depuis les balises beacon et vérification MIC.</p>
       </article>
 
       <article class="feature-card">
@@ -248,12 +248,12 @@
       <article class="step">
         <div class="step-number" aria-hidden="true">2</div>
         <h3>Inspecter le contenu</h3>
-        <p>Utiliser la TUI (<code>--tui</code>) ou le CLI pour lister les trames, identifier les handshakes EAPOL et vérifier la présence d'un 4-way complet.</p>
+        <p>Utiliser le CLI ou la TUI (<code>--tui</code>) pour inspecter les métadonnées de la capture, les trames et les link types annoncés. L’extraction EAPOL est une étape distincte du traitement.</p>
       </article>
       <article class="step">
         <div class="step-number" aria-hidden="true">3</div>
         <h3>Extraire le handshake</h3>
-        <p>L'outil isole automatiquement les 4 messages EAPOL-Key d'une paire AP/Station et récupère le SSID associé via les beacons.</p>
+        <p>Le moteur regroupe les messages EAPOL-Key compatibles d’une même paire d’adresses et récupère, lorsque disponible, le SSID associé via les beacons.</p>
       </article>
       <article class="step">
         <div class="step-number" aria-hidden="true">4</div>
@@ -329,7 +329,7 @@
         <div class="tui-row"><span class="tui-label"><code>j</code> / <code>k</code> / <code>↑</code> / <code>↓</code></span><span class="tui-value">Sélectionner trame (écran Frames)</span></div>
         <div class="tui-row"><span class="tui-label"><code>?</code></span><span class="tui-value">Afficher cet écran d'aide</span></div>
         <div class="tui-row" style="margin-top: 8px;"><span class="tui-dim">Toutes les données affichées sont des métadonnées de capture uniquement.</span></div>
-        <div class="tui-row"><span class="tui-dim">Aucun payload, clé ou credential n'est jamais affiché.</span></div>
+        <div class="tui-row"><span class="tui-dim">Cet écran d’inspection affiche uniquement les métadonnées de capture. Le mode récupération peut afficher le PSK trouvé dans la sortie standard.</span></div>
       </div>
     </div>
 
@@ -344,103 +344,70 @@
   <div class="container">
     <header class="section-header">
       <h2 id="install-title">Installation & Téléchargement</h2>
-      <p>Trois méthodes d'installation officielles. Choisissez selon votre distribution et vos préférences.</p>
+      <p>Choisissez le dépôt APT, le paquet Debian direct ou la compilation depuis les sources.</p>
     </header>
-
     <div class="install-methods">
-      <!-- APT Repository -->
       <article class="install-card primary">
         <div class="install-header">
           <svg class="install-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
           <span class="install-badge badge-recommended">Recommandé</span>
         </div>
-        <h3>Dépôt APT (Debian/Ubuntu)</h3>
-        <p class="desc">Installation et mises à jour automatiques via votre gestionnaire de paquets. Signature GPG vérifiée.</p>
+        <h3>Dépôt APT (Debian / Ubuntu)</h3>
+        <p class="desc">Installation et mises à jour avec APT. Le dépôt utilise un fichier InRelease signé et une clé dédiée.</p>
         <ul class="install-steps">
-          <li class="install-step">
-            <span class="install-step-number">1</span>
-            <span class="install-step-text">Ajouter la source APT signée :<br><code>echo "deb [signed-by=/etc/apt/keyrings/streamcrack.gpg] https://sudomarc.github.io/stream-crack/apt/ stable main" | sudo tee /etc/apt/sources.list.d/streamcrack.list</code></span>
-          </li>
-          <li class="install-step">
-            <span class="install-step-number">2</span>
-            <span class="install-step-text">Importer la clé GPG (format binaire) :<br><code>sudo mkdir -p /etc/apt/keyrings<br>curl -fsSL https://sudomarc.github.io/stream-crack/apt/streamcrack.gpg | sudo gpg --dearmor -o /etc/apt/keyrings/streamcrack.gpg</code></span>
-          </li>
-          <li class="install-step">
-            <span class="install-step-number">3</span>
-            <span class="install-step-text">Mettre à jour et installer :<br><code>sudo apt update && sudo apt install streamcrack</code></span>
-          </li>
+          <li class="install-step"><span class="install-step-number">1</span><span class="install-step-text">Créer le répertoire des clés et importer le certificat public :<br><code>sudo install -d -m 0755 /etc/apt/keyrings<br>curl -fsSL https://sudomarc.github.io/stream-crack/apt/streamcrack.asc | gpg --dearmor | sudo tee /etc/apt/keyrings/streamcrack.gpg &gt; /dev/null<br>sudo chmod 0644 /etc/apt/keyrings/streamcrack.gpg</code></span></li>
+          <li class="install-step"><span class="install-step-number">2</span><span class="install-step-text">Ajouter le dépôt pour amd64 :<br><code>echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/streamcrack.gpg] https://sudomarc.github.io/stream-crack/apt/ stable main" | sudo tee /etc/apt/sources.list.d/streamcrack.list &gt; /dev/null</code></span></li>
+          <li class="install-step"><span class="install-step-number">3</span><span class="install-step-text">Mettre à jour l'index et installer :<br><code>sudo apt update<br>sudo apt install streamcrack</code></span></li>
         </ul>
-        <p class="install-note">✓ Vérifié : dépôt accessible, signature InRelease valide, paquet <code>streamcrack_1.0.3-1_amd64.deb</code> publié. Compatible Debian 12+, Ubuntu 22.04+, architecture amd64.</p>
+        <p class="install-note">Paquet APT publié pour amd64. Le dépôt doit présenter un InRelease signé et des index dont les sommes de contrôle correspondent. En cas d'erreur de signature ou de métadonnées, n'utilisez pas <code>trusted=yes</code> : consultez les <a href="https://github.com/sudomarc/stream-crack/actions/workflows/apt-repository.yml" target="_blank" rel="noopener noreferrer">exécutions du workflow de synchronisation APT</a>.</p>
       </article>
-
-      <!-- Direct .deb -->
       <article class="install-card">
         <div class="install-header">
           <svg class="install-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          <span class="install-badge badge-verified">Vérifié</span>
+          <span class="install-badge badge-verified">Paquet .deb</span>
         </div>
-        <h3>Paquet .deb direct</h3>
-        <p class="desc">Téléchargement manuel depuis GitHub Releases. Utile sans APT ou pour installation hors-ligne.</p>
+        <h3>Téléchargement direct</h3>
+        <p class="desc">Télécharger le paquet amd64 publié dans le dépôt APT, puis l'installer avec APT afin de résoudre ses dépendances.</p>
         <ul class="install-steps">
-          <li class="install-step">
-            <span class="install-step-number">1</span>
-            <span class="install-step-text">Télécharger la dernière release :<br><code>curl -LO https://github.com/sudomarc/stream-crack/releases/download/v1.0.3/streamcrack_1.0.3-1_amd64.deb</code></span>
-          </li>
-          <li class="install-step">
-            <span class="install-step-number">2</span>
-            <span class="install-step-text">Installer avec apt :<br><code>sudo apt install ./streamcrack_1.0.3-1_amd64.deb</code></span>
-          </li>
+          <li class="install-step"><span class="install-step-number">1</span><span class="install-step-text">Télécharger le paquet de la version 1.0.3 :<br><code>curl -fL -o streamcrack_1.0.3-1_amd64.deb https://sudomarc.github.io/stream-crack/apt/pool/main/s/streamcrack/streamcrack_1.0.3-1_amd64.deb</code></span></li>
+          <li class="install-step"><span class="install-step-number">2</span><span class="install-step-text">Installer le paquet local :<br><code>sudo apt install ./streamcrack_1.0.3-1_amd64.deb</code></span></li>
         </ul>
-        <p class="install-note">✓ Asset vérifié sur <a href="https://github.com/sudomarc/stream-crack/releases" target="_blank" rel="noopener">GitHub Releases</a>. Nom cohérent : <code>streamcrack_<version>-1_amd64.deb</code> (ex: <code>streamcrack_1.0.3-1_amd64.deb</code>).</p>
+        <p class="install-note">Le nom et l'emplacement ci-dessus correspondent à l'index de paquet publié pour la version 1.0.3. Pour les versions ultérieures, consultez <a href="https://github.com/sudomarc/stream-crack/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a> et le dépôt APT.</p>
       </article>
-
-      <!-- From Source -->
       <article class="install-card">
         <div class="install-header">
           <svg class="install-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M18 9l-6 6-6-6"/><path d="M5 21h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2z"/></svg>
           <span class="install-badge badge-source">Sources</span>
         </div>
         <h3>Compilation depuis les sources</h3>
-        <p class="desc">Pour les autres architectures, distributions non-Debian, ou développement. Nécessite Rust stable.</p>
+        <p class="desc">Pour les développeurs et les distributions pour lesquelles aucun paquet précompilé n'est publié.</p>
         <ul class="install-steps">
-          <li class="install-step">
-            <span class="install-step-number">1</span>
-            <span class="install-step-text">Cloner le dépôt :<br><code>git clone https://github.com/sudomarc/stream-crack.git</code></span>
-          </li>
-          <li class="install-step">
-            <span class="install-step-number">2</span>
-            <span class="install-step-text">Compiler en mode release :<br><code>cd stream-crack && cargo build --release</code></span>
-          </li>
-          <li class="install-step">
-            <span class="install-step-number">3</span>
-            <span class="install-step-text">Binaire dans :<br><code>target/release/streamcrack</code></span>
-          </li>
+          <li class="install-step"><span class="install-step-number">1</span><span class="install-step-text">Installer Git et Rust stable (Rust 1.85 ou plus récent pour l'édition 2024), puis cloner :<br><code>git clone https://github.com/sudomarc/stream-crack.git<br>cd stream-crack</code></span></li>
+          <li class="install-step"><span class="install-step-number">2</span><span class="install-step-text">Compiler en mode release :<br><code>cargo build --release</code></span></li>
+          <li class="install-step"><span class="install-step-number">3</span><span class="install-step-text">Exécuter le binaire :<br><code>./target/release/streamcrack --help</code></span></li>
         </ul>
-        <p class="install-note">Prérequis : Rust 1.75+ (via <a href="https://rustup.rs" target="_blank" rel="noopener">rustup</a>), <code>build-essential</code> / <code>pkg-config</code>. <code>cargo install streamcrack</code> non supporté (crate non publié sur crates.io).</p>
+        <p class="install-note">Prérequis : <a href="https://rustup.rs" target="_blank" rel="noopener noreferrer">Rust stable 1.85 ou plus récent</a>. Le crate <code>streamcrack</code> n'est pas publié sur crates.io : <code>cargo install streamcrack</code> n'est donc pas une méthode prise en charge.</p>
       </article>
     </div>
-
-    <!-- Distribution Status -->
     <div style="margin-top: var(--space-12);">
       <h3 style="font-size: 1.125rem; margin-bottom: var(--space-4);">État des distributions</h3>
       <div class="compat-grid">
         <div class="compat-card">
-          <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg> Verifiées (amd64)</h3>
+          <h3>Paquet publié</h3>
           <ul class="compat-list">
-            <li class="compat-item"><span class="compat-label">Debian 12 (Bookworm)</span><span class="compat-status"><span class="status-dot status-supported"></span>APT / .deb</span></li>
-            <li class="compat-item"><span class="compat-label">Ubuntu 22.04+ (LTS)</span><span class="compat-status"><span class="status-dot status-supported"></span>APT / .deb</span></li>
-            <li class="compat-item"><span class="compat-label">Arch Linux</span><span class="compat-status"><span class="status-dot status-supported"></span>Depuis sources</span></li>
-            <li class="compat-item"><span class="compat-label">Fedora 38+</span><span class="compat-status"><span class="status-dot status-supported"></span>Depuis sources</span></li>
+            <li class="compat-item"><span class="compat-label">Format</span><span class="compat-status"><span class="status-dot status-supported"></span>.deb</span></li>
+            <li class="compat-item"><span class="compat-label">Architecture du paquet</span><span class="compat-status"><span class="status-dot status-supported"></span>amd64</span></li>
+            <li class="compat-item"><span class="compat-label">Dépendance glibc</span><span class="compat-status"><span class="status-dot status-supported"></span>libc6 ≥ 2.35</span></li>
+            <li class="compat-item"><span class="compat-label">Version indexée</span><span class="compat-status"><span class="status-dot status-supported"></span>1.0.3-1</span></li>
           </ul>
         </div>
         <div class="compat-card">
-          <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg> Non vérifiées / Planifiées</h3>
+          <h3>Autres plateformes</h3>
           <ul class="compat-list">
-            <li class="compat-item"><span class="compat-label">AppImage</span><span class="compat-status"><span class="status-dot status-planned"></span>Planifié</span></li>
-            <li class="compat-item"><span class="compat-label">Flatpak / Snap</span><span class="compat-status"><span class="status-dot status-planned"></span>Non planifié</span></li>
-            <li class="compat-item"><span class="compat-label">RPM (Fedora/RHEL)</span><span class="compat-status"><span class="status-dot status-planned"></span>Évaluation</span></li>
-            <li class="compat-item"><span class="compat-label">Windows / macOS</span><span class="compat-status"><span class="status-dot status-unsupported"></span>Hors périmètre</span></li>
-            <li class="compat-item"><span class="compat-label">ARM64 / RISC-V</span><span class="compat-status"><span class="status-dot status-partial"></span>Compilation sources</span></li>
+            <li class="compat-item"><span class="compat-label">Arch Linux / Fedora</span><span class="compat-status"><span class="status-dot status-planned"></span>Compilation non validée</span></li>
+            <li class="compat-item"><span class="compat-label">ARM64 / RISC-V</span><span class="compat-status"><span class="status-dot status-planned"></span>Non validé</span></li>
+            <li class="compat-item"><span class="compat-label">AppImage / Flatpak / Snap</span><span class="compat-status"><span class="status-dot status-planned"></span>Non publié</span></li>
+            <li class="compat-item"><span class="compat-label">Windows / macOS</span><span class="compat-status"><span class="status-dot status-unsupported"></span>Non pris en charge</span></li>
           </ul>
         </div>
       </div>
@@ -517,13 +484,13 @@
       <div class="compat-card">
         <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg> Garanties techniques</h3>
         <ul class="compat-list">
-          <li class="compat-item"><span class="compat-label">Traitement 100 % hors-ligne</span><span class="compat-status"><span class="status-dot status-supported"></span>Confirmé</span></li>
+          <li class="compat-item"><span class="compat-label">Analyse et vérification locales hors ligne</span><span class="compat-status"><span class="status-dot status-supported"></span>Confirmé</span></li>
           <li class="compat-item"><span class="compat-label">Aucune capture réseau en direct</span><span class="compat-status"><span class="status-dot status-supported"></span>Jamais implémenté</span></li>
           <li class="compat-item"><span class="compat-label">Aucune injection de paquets</span><span class="compat-status"><span class="status-dot status-supported"></span>Jamais implémenté</span></li>
           <li class="compat-item"><span class="compat-label">Aucune déauthentification</span><span class="compat-status"><span class="status-dot status-supported"></span>Jamais implémenté</span></li>
           <li class="compat-item"><span class="compat-label">Fichiers d'entrée = non fiables</span><span class="compat-status"><span class="status-dot status-supported"></span>Validation stricte</span></li>
           <li class="compat-item"><span class="compat-label">Limites de ressources appliquées</span><span class="compat-status"><span class="status-dot status-supported"></span>Arithmétique vérifiée</span></li>
-          <li class="compat-item"><span class="compat-label">Zéro logging de secrets</span><span class="compat-status"><span class="status-dot status-supported"></span>Par conception</span></li>
+          <li class="compat-item"><span class="compat-label">Rapports de capture sans payload ni PSK</span><span class="compat-status"><span class="status-dot status-supported"></span>Métadonnées seulement</span></li>
         </ul>
       </div>
 
@@ -580,7 +547,7 @@ curl -fsSL https://sudomarc.github.io/stream-crack/apt/dists/stable/InRelease | 
       <article class="limitation-card current">
         <span class="limitation-tag tag-implemented">Implémenté</span>
         <h3>Attaque par dictionnaire</h3>
-        <p>Wordlist ligne par ligne, plafonnement candidats, progression, callback d'annulation (moteur).</p>
+        <p>Wordlist lue ligne par ligne, plafonnement du nombre de candidats et progression. Le callback d’arrêt du moteur n’est pas encore exposé comme une commande d’annulation utilisateur.</p>
       </article>
       <article class="limitation-card current">
         <span class="limitation-tag tag-implemented">Implémenté</span>
@@ -636,7 +603,7 @@ curl -fsSL https://sudomarc.github.io/stream-crack/apt/dists/stable/InRelease | 
       <article class="limitation-card future">
         <span class="limitation-tag tag-planned">Planifié</span>
         <h3>Page de manuel</h3>
-        <p>Page <code>man streamcrack</code> complète installée avec le paquet .deb.</p>
+        <p>Une page <code>man streamcrack</code> dédiée n’est pas encore publiée. Utilisez <code>streamcrack --help</code>.</p>
       </article>
     </div>
 
