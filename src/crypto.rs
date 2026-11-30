@@ -88,7 +88,7 @@ pub fn compute_ptk(
 
     let out = sha1_prf(pmk, PRF_LABEL, &message, PTK_LEN);
     let mut ptk = [0u8; PTK_LEN];
-    ptk.copy_from_slice(&out.as_slice());
+    ptk.copy_from_slice(out.as_slice());
     ptk
 }
 

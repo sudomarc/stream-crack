@@ -95,10 +95,9 @@ impl CrackEngine {
             // WPA2 PSK is 8–63 printable ASCII bytes; reject out of spec
             // before any crypto work.
             if candidate.is_empty() || candidate.len() > 63 {
-                if tested % self.config.progress_every == 0 {
-                    if !progress(tested) {
-                        return Ok(CrackOutcome::Aborted { tested });
-                    }
+                #[allow(clippy::manual_is_multiple_of)]
+                if tested % self.config.progress_every == 0 && !progress(tested) {
+                    return Ok(CrackOutcome::Aborted { tested });
                 }
                 continue;
             }
@@ -122,10 +121,9 @@ impl CrackEngine {
                 return Ok(CrackOutcome::Aborted { tested });
             }
 
-            if tested % self.config.progress_every == 0 {
-                if !progress(tested) {
-                    return Ok(CrackOutcome::Aborted { tested });
-                }
+            #[allow(clippy::manual_is_multiple_of)]
+            if tested % self.config.progress_every == 0 && !progress(tested) {
+                return Ok(CrackOutcome::Aborted { tested });
             }
         }
     }
@@ -197,12 +195,18 @@ pub struct StdinSource {
     hit_end: bool,
 }
 
-impl StdinSource {
-    pub fn new() -> Self {
+impl Default for StdinSource {
+    fn default() -> Self {
         Self {
             stdin: io::stdin(),
             hit_end: false,
         }
+    }
+}
+
+impl StdinSource {
+    pub fn new() -> Self {
+        Self::default()
     }
 }
 
@@ -414,9 +418,9 @@ mod tests {
         let path = dir.join(format!("wc-test-{}.txt", std::process::id()));
         {
             let mut f = File::create(&path).unwrap();
-            write!(f, "\n").unwrap();
+            writeln!(f).unwrap();
             writeln!(f, "alpha").unwrap();
-            write!(f, "\n").unwrap();
+            writeln!(f).unwrap();
             writeln!(f, "beta").unwrap();
             writeln!(f, "{}", "x".repeat(100)).unwrap();
             writeln!(f, "gamma").unwrap();

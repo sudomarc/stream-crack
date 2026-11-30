@@ -130,12 +130,10 @@ pub fn run(result: Result<CaptureSummary, Error>) -> std::io::Result<()> {
     let result = loop {
         terminal.draw(|f| draw(f, &app))?;
 
-        if event::poll(std::time::Duration::from_millis(100))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press && handle_key(key, &mut app) {
-                    break Ok(());
-                }
-            }
+        if event::poll(std::time::Duration::from_millis(100))?
+            && matches!(event::read()?, Event::Key(key) if key.kind == KeyEventKind::Press && handle_key(key, &mut app))
+        {
+            break Ok(());
         }
 
         if !app.running {
