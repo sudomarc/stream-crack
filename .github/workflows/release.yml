@@ -7,17 +7,12 @@ on:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 jobs:
   build-and-release:
     runs-on: ubuntu-24.04
     container:
       image: ubuntu:22.04
-    environment:
-      name: streamcrack-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Prepare Ubuntu 22.04 build container
         run: |
@@ -169,19 +164,6 @@ jobs:
         if: steps.apt_signing.outputs.enabled != 'true'
         run: echo "::warning::STREAMCRACK_GPG_PRIVATE_KEY is missing; the .deb release was published but the APT repository was not updated."
 
-      - name: Setup Pages
+      - name: Publish site and APT repository to gh-pages
         if: steps.apt.outcome == 'success'
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
-
-      - name: Upload site artifact
-        if: steps.apt.outcome == 'success'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs/
-
-      - name: Deploy to GitHub Pages
-        if: steps.apt.outcome == 'success'
-        id: deployment
-        uses: actions/deploy-pages@v4
+        run: bash scripts/deploy-pages-branch.sh
