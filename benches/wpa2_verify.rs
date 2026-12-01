@@ -68,10 +68,18 @@ fn median(timings: &mut [Duration]) -> Duration {
 fn main() {
     let path =
         std::env::temp_dir().join(format!("streamcrack-benchmark-{}.txt", std::process::id()));
-    let candidates = (0..CANDIDATES)
-        .map(|index| format!("benchmark-wrong-{index:04}\n"))
-        .collect::<String>();
+    let mut candidates = String::with_capacity(CANDIDATES * 24);
+    for index in 0..CANDIDATES {
+        candidates.push_str(&format!("benchmark-wrong-{index:04}"));
+        candidates.push('\n');
+    }
     fs::write(&path, candidates).expect("write synthetic benchmark wordlist");
+    let written = fs::read_to_string(&path).expect("read synthetic benchmark wordlist");
+    assert_eq!(
+        written.lines().count(),
+        CANDIDATES,
+        "benchmark must contain one candidate per line"
+    );
 
     let handshake = synthetic_handshake();
     let sequential = CrackEngine::new(CrackConfig {
