@@ -16,8 +16,8 @@ use std::path::PathBuf;
 
 use crate::capture::reader::CaptureReader;
 use crate::capture::{ExtractorConfig, StreamingExtractor};
-use crate::crypto::verify_handshake;
-use crate::domain::wpa2::{CrackResult, Handshake, PskCandidate};
+use crate::crypto::verify_handshake_password;
+use crate::domain::wpa2::{CrackResult, Handshake};
 use crate::error::Error;
 
 mod checkpoint;
@@ -148,12 +148,7 @@ impl CrackEngine {
                 continue;
             }
 
-            let result = verify_handshake(
-                handshake,
-                &PskCandidate {
-                    password: candidate.clone(),
-                },
-            );
+            let result = verify_handshake_password(handshake, &candidate);
             tested += 1;
 
             match result {
@@ -500,12 +495,7 @@ impl Pipeline {
                         continue;
                     }
 
-                    let result = verify_handshake(
-                        handshake,
-                        &PskCandidate {
-                            password: candidate.clone(),
-                        },
-                    );
+                    let result = verify_handshake_password(handshake, &candidate);
                     tested += 1;
                     if !current_handshake_tested {
                         handshakes_tested += 1;
