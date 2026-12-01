@@ -50,10 +50,7 @@ fn crack_recovers_psk_from_synthetic_handshake() {
         stdout.contains("RESULT: PASSWORD FOUND"),
         "unexpected stdout: {stdout}"
     );
-    assert!(
-        stdout.contains("test12345"),
-        "unexpected stdout: {stdout}"
-    );
+    assert!(stdout.contains("test12345"), "unexpected stdout: {stdout}");
 }
 
 #[test]
