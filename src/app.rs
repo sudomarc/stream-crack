@@ -7,8 +7,8 @@
 use std::fs::File;
 use std::io::Write;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -320,8 +320,7 @@ fn run_crack(
                     .max(f64::EPSILON);
                 let speed = count.saturating_sub(previous_count) as f64 / interval;
                 let elapsed = monitor_started.elapsed();
-                let elapsed_ms =
-                    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+                let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
                 let last_progress = monitor_last_progress_ms.load(Ordering::Relaxed);
                 let state = if elapsed_ms.saturating_sub(last_progress) >= 5_000 {
                     "NO RECENT PROGRESS"
@@ -360,8 +359,8 @@ fn run_crack(
             callback_last_progress_ms.store(now_ms, Ordering::Relaxed);
         }
 
-        let previous = callback_displayed_tested
-            .swap(progress.candidates_tested, Ordering::Relaxed);
+        let previous =
+            callback_displayed_tested.swap(progress.candidates_tested, Ordering::Relaxed);
         if progress.candidates_tested > previous {
             callback_last_progress_ms.store(now_ms, Ordering::Relaxed);
         }
