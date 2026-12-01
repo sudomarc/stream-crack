@@ -167,11 +167,15 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
     )
     .unwrap_or(config.limits.max_memory);
     let diagnostic_reservation = config.limits.max_memory / 8;
+    // Reader-side interface snapshots, fixed PCAPNG fields, and parser
+    // scratch space also consume memory while a packet is being inspected.
+    let reader_overhead = 16 * 1024usize;
     let frame_budget = config
         .limits
         .max_memory
         .saturating_sub(packet_reservation)
-        .saturating_sub(diagnostic_reservation);
+        .saturating_sub(diagnostic_reservation)
+        .saturating_sub(reader_overhead);
     let frame_limit = frame_budget / std::mem::size_of::<FrameMetadata>().max(1);
 
     let mut summary = CaptureSummary {
