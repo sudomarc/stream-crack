@@ -92,8 +92,12 @@ impl CheckpointManager {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "capture".to_string());
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(capture_path.as_os_str().to_string_lossy().as_bytes());
+        let path_hash = hex::encode(hasher.finalize());
         self.checkpoint_dir
-            .join(format!("{}.checkpoint.json", stem))
+            .join(format!("{}-{}.checkpoint.json", stem, &path_hash[..16]))
     }
 
     /// Write a checkpoint atomically (write to temp, fsync, rename).
@@ -132,11 +136,20 @@ impl CheckpointManager {
             return Ok(None);
         }
 
+        const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
+        let metadata = fs::metadata(&path)?;
+        if metadata.len() > MAX_CHECKPOINT_BYTES {
+            return Ok(None);
+        }
+
         let mut file = File::open(&path)?;
-        let mut json = String::new();
+        let mut json = String::with_capacity(metadata.len() as usize);
         file.read_to_string(&mut json)?;
 
         let checkpoint: Checkpoint = serde_json::from_str(&json)?;
+        if checkpoint.capture_path != capture_path {
+            return Ok(None);
+        }
 
         // Validate version
         if checkpoint.version != CHECKPOINT_VERSION {

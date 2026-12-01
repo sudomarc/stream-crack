@@ -1,42 +1,42 @@
 # Roadmap
 
-StreamCrack's product objective is WPA2 Wi-Fi password auditing and recoverys. The phases below organize the project foundation and supporting engineering work; they do not redefine the product as a metadata-only inspector.
+StreamCrack is a local Rust TUI for authorized offline WPA2 auditing. This roadmap
+reflects the repository implementation rather than the original bootstrap plan.
 
-## Phase 0 — Project foundation
-- [x] Rust project and repository documentation.
-- [x] Initial technical direction: Rust, WPA2, TUI.
-- [ ] Confirm supported operating systems and toolchain.
-- [ ] Establish CI, formatting, linting, and test baselines.
+## Implemented
 
-## Phase 1 — Application foundation
-- [ ] CLI, configuration, and typed error model.
-- [ ] TUI shell, navigation, and application state.
-- [ ] Progress reporting and cancellation.
-- [ ] Resource-budget configuration.
+- [x] Rust CLI, configuration, typed errors, PCAP and PCAPNG readers.
+- [x] Checked length/offset validation and parser resource limits.
+- [x] Sanitized metadata models, human-readable and JSON reports.
+- [x] Ratatui terminal interface and keyboard navigation.
+- [x] WPA2 EAPOL extraction for supported 802.11 link types.
+- [x] Offline PSK verification and dictionary/mask candidate sources.
+- [x] Bounded candidate-line reading, bounded extractor state, and batched
+      sequential processing across discovered handshakes.
+- [x] Synthetic parser, protocol, fuzz, and pipeline regression fixtures.
+- [x] CI formatting, Clippy, tests, and release-build checks.
 
-## Phase 2 — Input and protocol foundations
-- [ ] Define supported input formats and compatibility matrix.
-- [ ] Implement robust format identification and validation.
-- [ ] Add protocol-domain types and validation tests.
-- [ ] Add malformed-input and resource-exhaustion tests.
+## Remaining work
 
-## Phase 3 — Core workflow integration
-- [ ] Define workflow interfaces and lifecycle.
-- [ ] Integrate core processing with the application state.
-- [ ] Add clear progress, diagnostics, and result presentation.
-- [ ] Document operational assumptions and authorized-use expectations.
+- [ ] Integrate checkpoints into the pipeline so source position and extractor
+      state can be restored after interruption; serialization alone is not resume.
+- [ ] Add deterministic tests for corrupted checkpoints, incompatible versions,
+      source-file identity changes, and interruption during processing.
+- [ ] Measure peak process memory in a reproducible benchmark environment; the
+      progress event's retained-buffer estimate is not an RSS measurement.
+- [ ] Complete supported-platform validation and publish measured compatibility.
+- [ ] Keep release artifacts, installation instructions, and known limitations
+      synchronized with actual release workflows.
 
-## Phase 4 — Quality and performance
-- [ ] Benchmark general application overhead and input processing.
-- [ ] Profile memory use on constrained hardware.
-- [ ] Add regression and fuzz testing for parsers.
-- [ ] Audit logging and sensitive-data handling.
+## Scope boundaries
 
-## Phase 5 — Release readiness
-- [ ] Complete user documentation.
-- [ ] Validate supported platforms.
-- [ ] Establish reproducible release builds.
-- [ ] Publish known limitations and security reporting guidance.
+All processing remains local and offline. Do not add live capture, packet
+injection, deauthentication, WPA3 or PMKID functionality without a separate
+scope decision. Tests use synthetic or redistributable fixtures only; never
+commit private captures, credentials, or personal traffic.
 
 ## Definition of done
-Each change includes tests appropriate to its behavior, updated documentation, formatting and lint checks, and a report of commands actually run.
+
+Every change has focused regression coverage and synchronized documentation.
+Run `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
+`cargo test --all-targets`, and `git diff --check`. Report only checks actually run.

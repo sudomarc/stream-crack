@@ -222,10 +222,16 @@ fn run_crack(
     };
 
     let pipeline = Pipeline::new(PipelineConfig {
-        max_candidates: config.limits.max_memory as u64 / 1024,
+        // Candidate count is a workload limit, not a proxy for bytes of RAM.
+        max_candidates: 10_000_000,
         batch_size: 256,
-        max_in_flight_batches: 4,
-        progress_every: 10_000,
+        max_handshakes: 64,
+        max_memory_bytes: config.limits.max_memory,
+        max_packet_size: usize::try_from(config.limits.max_packet_size).map_err(|_| {
+            Error::Configuration {
+                message: "max_packet_size does not fit this platform".to_string(),
+            }
+        })?,
         extractor_config: Default::default(),
     });
 
