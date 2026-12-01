@@ -28,6 +28,7 @@ Exact implementation choices and supported workflows are tracked in the technica
 - Technical specification: docs/SPECIFICATION.md
 - Architecture: docs/ARCHITECTURE.md
 - Roadmap: docs/ROADMAP.md
+- Mask syntax: docs/MASK_SYNTAX.md
 - Supported formats: docs/FORMATS.md
 - Threat model: docs/THREAT_MODEL.md
 - Testing strategy: docs/TESTING.md
