@@ -66,13 +66,14 @@ impl StreamingExtractor {
 
         // Extract SSID from beacons
         if let Some((bssid, ssid)) =
-            crate::capture::extract_beacon_bssid_ssid(record.link_type, &record.payload)
+            crate::capture::extract_beacon_bssid_ssid(record.link_type, &record.payload).filter(
+                |(bssid, _)| {
+                    self.ssids.len() < self.config.max_concurrent_pairs
+                        || self.ssids.contains_key(bssid)
+                },
+            )
         {
-            if self.ssids.len() < self.config.max_concurrent_pairs
-                || self.ssids.contains_key(&bssid)
-            {
-                self.ssids.entry(bssid).or_insert(ssid);
-            }
+            self.ssids.entry(bssid).or_insert(ssid);
         }
 
         // Extract EAPOL candidate
@@ -316,8 +317,6 @@ mod tests {
         let a2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x04];
         let a3 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
         let nonce1 = [0x11u8; 32];
-        let nonce2 = [0x22u8; 32];
-        let mic = [0x33u8; 16];
 
         let mut extractor = StreamingExtractor::new(ExtractorConfig::default());
 

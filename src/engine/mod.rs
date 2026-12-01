@@ -385,8 +385,8 @@ impl Pipeline {
         // Consume the complete capture. Retained handshakes have an explicit
         // count limit, so a capture with many stations cannot grow this Vec
         // without bound or cause later records to be silently skipped.
-        while let Some(record) = reader.next_packet().map_err(Error::from)? {
-            let mut discovered = extractor.feed(record).map_err(Error::from)?;
+        while let Some(record) = reader.next_packet()? {
+            let mut discovered = extractor.feed(record)?;
             for handshake in discovered.drain(..) {
                 if handshakes.len() >= max_handshakes {
                     return Err(Error::LimitExceeded {
@@ -400,7 +400,7 @@ impl Pipeline {
             }
         }
 
-        let mut discovered = extractor.finish().map_err(Error::from)?;
+        let mut discovered = extractor.finish()?;
         for handshake in discovered.drain(..) {
             if handshakes.len() >= self.config.max_handshakes {
                 return Err(Error::LimitExceeded {
