@@ -1008,7 +1008,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn engine_reports_not_found_when_source_exhausts_at_exact_limit() {
         let (handshake, _) = handshake_for(b"secret88");
@@ -1044,7 +1043,6 @@ mod tests {
             other => panic!("expected aborted, got {:?}", other),
         }
     }
-
 
     #[test]
     fn pipeline_reports_no_handshake_for_empty_capture() {
