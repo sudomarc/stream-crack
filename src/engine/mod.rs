@@ -442,8 +442,10 @@ impl Pipeline {
         }
 
         let mut tested = 0u64;
+        let mut handshakes_tested = 0usize;
         let mut batches_completed = 0u64;
         for (handshake_idx, handshake) in handshakes.iter().enumerate() {
+            let mut current_handshake_tested = false;
             if handshake_idx > 0 {
                 // Every handshake receives the same candidate sequence. Sources
                 // that cannot rewind (for example stdin) return an explicit error.
@@ -455,7 +457,7 @@ impl Pipeline {
                     if has_remaining_candidate(source).map_err(Error::Io)? {
                         return Ok(PipelineOutcome::LimitReached {
                             tested,
-                            handshakes_tested: handshake_idx + 1,
+                            handshakes_tested,
                         });
                     }
                     break;
@@ -482,6 +484,10 @@ impl Pipeline {
                         },
                     );
                     tested += 1;
+                    if !current_handshake_tested {
+                        handshakes_tested += 1;
+                        current_handshake_tested = true;
+                    }
 
                     if let CrackResult::Success { password } = result {
                         return Ok(PipelineOutcome::Found {
@@ -511,7 +517,7 @@ impl Pipeline {
 
         Ok(PipelineOutcome::NotFound {
             tested,
-            handshakes_tested: handshakes.len(),
+            handshakes_tested,
         })
     }
 
