@@ -161,7 +161,10 @@ fn pipeline_rejects_a_memory_budget_too_small_for_one_bounded_stage() {
         extractor_config: ExtractorConfig::default(),
     });
     let result = pipeline.run(&mut source, &mut reader, |_: Progress| true);
-    assert!(result.is_err(), "a byte budget smaller than one packet must be rejected");
+    assert!(
+        result.is_err(),
+        "a byte budget smaller than one packet must be rejected"
+    );
 
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(wordlist_path);

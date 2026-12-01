@@ -347,8 +347,7 @@ impl Pipeline {
             })?;
 
         let mut extractor_config = self.config.extractor_config.clone();
-        extractor_config.max_concurrent_pairs =
-            extractor_config.max_concurrent_pairs.clamp(1, 512);
+        extractor_config.max_concurrent_pairs = extractor_config.max_concurrent_pairs.clamp(1, 512);
         extractor_config.max_candidates_per_pair =
             extractor_config.max_candidates_per_pair.clamp(4, 8);
 
@@ -375,12 +374,10 @@ impl Pipeline {
                     .to_string(),
             });
         }
-        extractor_config.max_concurrent_pairs =
-            extractor_config.max_concurrent_pairs.min(pair_limit_from_budget);
-        let max_handshakes = self
-            .config
-            .max_handshakes
-            .min(handshake_limit_from_budget);
+        extractor_config.max_concurrent_pairs = extractor_config
+            .max_concurrent_pairs
+            .min(pair_limit_from_budget);
+        let max_handshakes = self.config.max_handshakes.min(handshake_limit_from_budget);
 
         let mut extractor = StreamingExtractor::new(extractor_config);
         let mut handshakes: Vec<Handshake> = Vec::new();
