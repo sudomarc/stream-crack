@@ -33,6 +33,15 @@ non-rewindable behavior explicit in tests and documentation.
 
 Pipeline result tests must distinguish a missing usable handshake, complete
 candidate-source exhaustion, the candidate-count ceiling with eligible
-candidates remaining, and callback cancellation. Include the exact-limit case
-where the source is exhausted on the final permitted verification; this is a
-completed search, not an incomplete one.
+candidates remaining, and callback cancellation. Progress tests must verify an
+initial zero-count snapshot and updates after individual candidate verifications,
+even when the source returns larger batches. Cancellation must be testable before
+the first candidate and between candidates in a batch. Include the exact-limit
+case where the source is exhausted on the final permitted verification; this is
+a completed search, not an incomplete one.
+
+For CLI interruption, verify that SIGINT sets a cancellation flag rather than
+terminating the process immediately, that an in-flight verification may finish,
+and that the final result is `ABORTED` with the exact tested count. The heartbeat's
+`NO RECENT PROGRESS` state indicates only that no candidate completed recently;
+it must not be presented as proof of a deadlock.
