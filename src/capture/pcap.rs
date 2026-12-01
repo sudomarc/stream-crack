@@ -75,12 +75,11 @@ impl<R: Read + Seek> PcapStream<R> {
             });
         }
 
-        let packet_limit = if limits.max_packet_size > u32::MAX as u64 {
-            u32::MAX
-        } else {
-            limits.max_packet_size as u32
-        }
-        .min(snaplen);
+        let packet_limit = limits
+            .max_packet_size
+            .min(limits.max_memory as u64)
+            .min(u64::from(snaplen))
+            .min(u32::MAX as u64) as u32;
 
         let header = PcapHeader {
             network,
@@ -98,7 +97,52 @@ impl<R: Read + Seek> PcapStream<R> {
         })
     }
 
-    /// Read the next packet record; `Ok(None)` at a clean end of file.
+    /// Check for another packet by validating its header and available bytes,
+    /// without allocating or retaining its payload.
+    pub(crate) fn has_next_packet(&mut self) -> Result<bool> {
+        let position = self.inner.stream_position().map_err(Error::Io)?;
+        let mut header = [0u8; PACKET_HEADER_LEN];
+        let read_result = read_partial(&mut self.inner, &mut header);
+        let result = match read_result {
+            Err(err) => Err(err),
+            Ok(0) => Ok(false),
+            Ok(n) if n < PACKET_HEADER_LEN => Err(Error::MalformedCapture {
+                message: format!(
+                    "truncated PCAP packet header at record {} ({n} bytes present)",
+                    self.packet_index
+                ),
+            }),
+            Ok(_) => {
+                let incl_len = read_u32_at(&header[8..12], self.header.order);
+                if incl_len > self.packet_limit {
+                    Err(Error::LimitExceeded {
+                        message: format!(
+                            "packet of {incl_len} bytes exceeds max_packet_size {}",
+                            self.packet_limit
+                        ),
+                    })
+                } else {
+                    let payload_start = self.inner.stream_position().map_err(Error::Io)?;
+                    let file_end = self.inner.seek(SeekFrom::End(0)).map_err(Error::Io)?;
+                    let payload_end = payload_start.checked_add(u64::from(incl_len));
+                    match payload_end {
+                        Some(end) if end <= file_end => Ok(true),
+                        _ => Err(Error::MalformedCapture {
+                            message: format!(
+                                "truncated PCAP packet payload: expected {incl_len} bytes"
+                            ),
+                        }),
+                    }
+                }
+            }
+        };
+        self.inner
+            .seek(SeekFrom::Start(position))
+            .map_err(Error::Io)?;
+        result
+    }
+
+    /// Read the next packet record; Ok(None) at a clean end of file.
     pub(crate) fn next_packet(&mut self) -> Result<Option<PacketRecord>> {
         let mut header_bytes = [0u8; PACKET_HEADER_LEN];
         let n = read_partial(&mut self.inner, &mut header_bytes)?;
