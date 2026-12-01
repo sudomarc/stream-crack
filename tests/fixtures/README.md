@@ -2,7 +2,8 @@
 //!
 //! Provenance (synthetic, not real user data):
 //!   * smoke-handshake.pcap: generated programmatically for StreamCrack testing.
-//!     Contains one 802.11 beacon (SSID "SC-Test") plus two EAPOL-Key frames
+//!     Uses raw 802.11 PCAP link type 105 and contains one beacon (SSID
+//!     "SC-Test") plus two EAPOL-Key frames
 //!     (ANonce = 0x11*32, SNonce = 0x22*32, pairwise M1/M2 Key Information
 //!     flags set correctly). The MIC is independently calculated from the
 //!     WPA2 PBKDF2-HMAC-SHA1 PMK and IEEE 802.11i counter-based SHA1-PRF PTK
