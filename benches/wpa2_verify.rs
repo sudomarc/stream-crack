@@ -95,7 +95,7 @@ fn main() {
     let mut automatic_timings = Vec::with_capacity(ROUNDS);
 
     for round in 0..ROUNDS {
-        if round % 2 == 0 {
+        if round.is_multiple_of(2) {
             sequential_timings.push(run_once(&sequential, &handshake, &path));
             automatic_timings.push(run_once(&automatic, &handshake, &path));
         } else {
