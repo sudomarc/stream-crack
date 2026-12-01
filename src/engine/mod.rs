@@ -139,6 +139,7 @@ where
     let (sender, receiver) = mpsc::sync_channel::<(usize, bool)>(workers);
 
     thread::scope(|scope| -> io::Result<BatchVerification> {
+        let mut spawn_error = None;
         for worker_index in 0..workers {
             let sender = sender.clone();
             let next = &next;
@@ -164,10 +165,18 @@ where
 
             if let Err(error) = spawn_result {
                 cancelled.store(true, Ordering::Release);
-                return Err(error);
+                spawn_error = Some(error);
+                break;
             }
         }
         drop(sender);
+
+        if let Some(error) = spawn_error {
+            // Drain before leaving the scope: an in-flight worker may be
+            // blocked sending into the bounded channel while the scope joins it.
+            for _ in receiver.iter() {}
+            return Err(error);
+        }
 
         let mut completed = 0;
         let mut found = None;
