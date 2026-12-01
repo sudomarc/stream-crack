@@ -215,6 +215,7 @@ fn unicast_macs(a1: &[u8; 6], a2: &[u8; 6], a3: &[u8; 6]) -> Option<([u8; 6], [u
 }
 
 /// One EAPOL-Key candidate recovered from one packet payload.
+#[derive(Debug, Clone)]
 pub struct EapolCandidate {
     pub mac_a: [u8; 6],
     pub mac_b: [u8; 6],

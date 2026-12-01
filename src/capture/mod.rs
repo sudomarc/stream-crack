@@ -6,9 +6,10 @@
 //! beyond the metadata this crate is designed to expose.
 
 mod eapol;
+mod extractor;
 mod pcap;
 mod pcapng;
-mod reader;
+pub mod reader;
 
 #[cfg(feature = "fuzz")]
 pub use eapol::{parse_80211_data, radiotap_header_len};
@@ -16,4 +17,5 @@ pub use eapol::{parse_80211_data, radiotap_header_len};
 pub use eapol::{
     EapolCandidate, extract_beacon_bssid_ssid, extract_from_packet, extract_handshakes,
 };
+pub use extractor::{ExtractorConfig, StreamingExtractor};
 pub use reader::{CaptureFormat, CaptureReader, PacketRecord};

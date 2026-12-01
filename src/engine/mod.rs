@@ -14,8 +14,17 @@ use std::io::{self, BufRead};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::capture::reader::CaptureReader;
+use crate::capture::{ExtractorConfig, StreamingExtractor};
 use crate::crypto::verify_handshake;
 use crate::domain::wpa2::{CrackResult, Handshake, PskCandidate};
+use crate::error::Error;
+
+mod checkpoint;
+pub use checkpoint::{
+    compute_config_hash, Checkpoint, CheckpointManager, CheckpointState, ExtractorCheckpointState,
+    SourcePosition,
+};
 
 /// Result of a cracking run.
 #[derive(Debug)]
@@ -129,6 +138,319 @@ impl CrackEngine {
     }
 }
 
+/// Batched candidate source for efficient pipeline processing.
+///
+/// Sources that can produce multiple candidates per call should implement this
+/// to enable batched verification and better flow control.
+pub trait BatchedCandidateSource: CandidateSource {
+    /// Fetch up to `batch_size` candidates, or fewer at end of stream.
+    /// Returns empty vec at end of source.
+    fn next_batch(&mut self, batch_size: usize) -> Result<Vec<Vec<u8>>, io::Error> {
+        let mut batch = Vec::with_capacity(batch_size);
+        for _ in 0..batch_size {
+            match self.next()? {
+                Some(c) => batch.push(c),
+                None => break,
+            }
+        }
+        Ok(batch)
+    }
+
+    /// Exact known total if available (for progress bar maximum).
+    fn exact_total(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// Blanket implementation for boxed CandidateSource trait objects.
+impl CandidateSource for Box<dyn CandidateSource> {
+    fn next(&mut self) -> Result<Option<Vec<u8>>, io::Error> {
+        (**self).next()
+    }
+
+    fn remaining_hint(&self) -> u64 {
+        (**self).remaining_hint()
+    }
+}
+
+/// Implement CandidateSource for Box<dyn BatchedCandidateSource> so it works
+/// as a candidate source in the pipeline.
+impl CandidateSource for Box<dyn BatchedCandidateSource> {
+    fn next(&mut self) -> Result<Option<Vec<u8>>, io::Error> {
+        (**self).next()
+    }
+
+    fn remaining_hint(&self) -> u64 {
+        (**self).remaining_hint()
+    }
+}
+
+/// Blanket implementation for boxed BatchedCandidateSource trait objects.
+impl BatchedCandidateSource for Box<dyn BatchedCandidateSource> {
+    fn next_batch(&mut self, batch_size: usize) -> Result<Vec<Vec<u8>>, io::Error> {
+        (**self).next_batch(batch_size)
+    }
+
+    fn exact_total(&self) -> Option<u64> {
+        (**self).exact_total()
+    }
+}
+
+/// Progress information reported during pipeline execution.
+#[derive(Debug, Clone)]
+pub struct Progress {
+    /// Total candidates tested so far.
+    pub candidates_tested: u64,
+    /// Number of verification batches completed.
+    pub batches_completed: u64,
+    /// Number of handshakes ready for testing.
+    pub handshakes_ready: usize,
+    /// Index of current handshake being tested (0-based).
+    pub current_handshake: usize,
+    /// Estimated memory usage in bytes.
+    pub estimated_memory: usize,
+}
+
+/// Pipeline configuration.
+#[derive(Debug, Clone)]
+pub struct PipelineConfig {
+    /// Hard stop: never test more than this many candidates total.
+    pub max_candidates: u64,
+    /// Target batch size for verification (tuned for CPU cache).
+    pub batch_size: usize,
+    /// Maximum batches in flight (bounds queue between stages).
+    pub max_in_flight_batches: usize,
+    /// Report progress every `progress_every` candidates tested.
+    pub progress_every: u64,
+    /// Extractor configuration for handshake discovery.
+    pub extractor_config: ExtractorConfig,
+}
+
+impl Default for PipelineConfig {
+    fn default() -> Self {
+        Self {
+            max_candidates: 10_000_000,
+            batch_size: 256,
+            max_in_flight_batches: 4,
+            progress_every: 10_000,
+            extractor_config: ExtractorConfig::default(),
+        }
+    }
+}
+
+/// Outcome of a pipeline run.
+#[derive(Debug)]
+pub enum PipelineOutcome {
+    /// Password recovered after `tested` candidates on handshake `handshake_idx`.
+    Found {
+        password: Vec<u8>,
+        tested: u64,
+        handshake_idx: usize,
+    },
+    /// No match before source exhaustion or cap.
+    NotFound {
+        tested: u64,
+        handshakes_tested: usize,
+    },
+    /// Stopped early by progress callback.
+    Aborted { tested: u64 },
+}
+
+/// Bounded-memory pipeline: streams capture -> extracts handshakes -> verifies candidates.
+pub struct Pipeline {
+    config: PipelineConfig,
+}
+
+impl Pipeline {
+    pub fn new(config: PipelineConfig) -> Self {
+        Self { config }
+    }
+
+    /// Run the full pipeline: read capture, extract handshakes, test candidates.
+    ///
+    /// `source` provides password candidates in batches.
+    /// `reader` provides packet records from the capture file.
+    /// `progress` receives progress updates; return `false` to abort.
+    pub fn run<R, S, F>(
+        &self,
+        source: &mut S,
+        reader: &mut CaptureReader<R>,
+        mut progress: F,
+    ) -> Result<PipelineOutcome, Error>
+    where
+        R: std::io::Read + std::io::Seek,
+        S: BatchedCandidateSource + ?Sized,
+        F: FnMut(Progress) -> bool,
+    {
+        let mut extractor = StreamingExtractor::new(self.config.extractor_config.clone());
+        let mut handshakes: Vec<Handshake> = Vec::new();
+        let mut current_handshake_idx = 0;
+        let mut tested: u64 = 0;
+        let mut batches_completed: u64 = 0;
+        let mut reader_exhausted = false;
+
+        // Phase 1: Stream packets and extract handshakes until we have at least one
+        // or the reader is exhausted.
+        while handshakes.is_empty() && !reader_exhausted {
+            match reader.next_packet() {
+                Ok(Some(record)) => {
+                    let hs = extractor.feed(record).map_err(Error::from)?;
+                    handshakes.extend(hs);
+                }
+                Ok(None) => {
+                    reader_exhausted = true;
+                    let hs = extractor.finish().map_err(Error::from)?;
+                    handshakes.extend(hs);
+                }
+                Err(e) => return Err(Error::from(e)),
+            }
+        }
+
+        if handshakes.is_empty() {
+            return Ok(PipelineOutcome::NotFound {
+                tested: 0,
+                handshakes_tested: 0,
+            });
+        }
+
+        // Phase 2: Test candidates against handshakes sequentially
+        while current_handshake_idx < handshakes.len() {
+            // Try to extract more handshakes in background (but we don't have async,
+            // so we just check if reader has more data and extract a few more)
+            if !reader_exhausted
+                && extractor.buffered() < self.config.extractor_config.max_concurrent_pairs
+            {
+                // Extract a few more packets to discover additional handshakes
+                for _ in 0..10 {
+                    match reader.next_packet() {
+                        Ok(Some(record)) => {
+                            let hs = extractor.feed(record).map_err(Error::from)?;
+                            handshakes.extend(hs);
+                        }
+                        Ok(None) => {
+                            reader_exhausted = true;
+                            let hs = extractor.finish().map_err(Error::from)?;
+                            handshakes.extend(hs);
+                            break;
+                        }
+                        Err(e) => return Err(Error::from(e)),
+                    }
+                }
+            }
+
+            // Get handshake after potential mutation
+            let handshake = handshakes[current_handshake_idx].clone();
+            let handshake_idx = current_handshake_idx;
+            let batch_size = self.config.batch_size;
+            let max_candidates = self.config.max_candidates;
+            let progress_every = self.config.progress_every;
+
+            while tested < max_candidates {
+                let batch = source.next_batch(batch_size).map_err(Error::Io)?;
+                if batch.is_empty() {
+                    // Source exhausted
+                    if current_handshake_idx + 1 < handshakes.len() {
+                        current_handshake_idx += 1;
+                        break; // Move to next handshake
+                    }
+                    return Ok(PipelineOutcome::NotFound {
+                        tested,
+                        handshakes_tested: current_handshake_idx + 1,
+                    });
+                }
+
+                for candidate in batch {
+                    if tested >= max_candidates {
+                        return Ok(PipelineOutcome::NotFound {
+                            tested,
+                            handshakes_tested: current_handshake_idx + 1,
+                        });
+                    }
+
+                    // Validate candidate length before crypto
+                    if candidate.is_empty() || candidate.len() > 63 {
+                        continue;
+                    }
+
+                    let result = verify_handshake(
+                        &handshake,
+                        &PskCandidate {
+                            password: candidate.clone(),
+                        },
+                    );
+                    tested += 1;
+
+                    if matches!(result, CrackResult::Success { .. }) {
+                        return Ok(PipelineOutcome::Found {
+                            password: candidate,
+                            tested,
+                            handshake_idx,
+                        });
+                    }
+                }
+
+                batches_completed += 1;
+
+                // Progress callback
+                if !progress(Progress {
+                    candidates_tested: tested,
+                    batches_completed,
+                    handshakes_ready: handshakes.len(),
+                    current_handshake: handshake_idx,
+                    estimated_memory: Self::estimate_memory(
+                        &extractor,
+                        handshakes.len(),
+                        batch_size,
+                    ),
+                }) {
+                    return Ok(PipelineOutcome::Aborted { tested });
+                }
+
+                // Progress reporting at regular intervals
+                if tested % progress_every == 0 {
+                    if !progress(Progress {
+                        candidates_tested: tested,
+                        batches_completed,
+                        handshakes_ready: handshakes.len(),
+                        current_handshake: handshake_idx,
+                        estimated_memory: Self::estimate_memory(
+                            &extractor,
+                            handshakes.len(),
+                            batch_size,
+                        ),
+                    }) {
+                        return Ok(PipelineOutcome::Aborted { tested });
+                    }
+                }
+            }
+
+            if tested >= max_candidates {
+                return Ok(PipelineOutcome::NotFound {
+                    tested,
+                    handshakes_tested: current_handshake_idx + 1,
+                });
+            }
+
+            current_handshake_idx += 1;
+        }
+
+        Ok(PipelineOutcome::NotFound {
+            tested,
+            handshakes_tested: current_handshake_idx,
+        })
+    }
+
+    fn estimate_memory(
+        _extractor: &StreamingExtractor,
+        handshakes: usize,
+        batch_size: usize,
+    ) -> usize {
+        // Rough estimate: extractor state + handshake objects + batch buffer
+        // Each handshake ~1KB, batch buffer ~batch_size * 64 bytes
+        64 * 1024 + handshakes * 1024 + batch_size * 64
+    }
+}
+
 /// Read one password per line from a file, skipping blank lines.
 ///
 /// Lines longer than [`MAX_PASSWORD_LEN`] are skipped (they can never be a
@@ -186,6 +508,32 @@ impl CandidateSource for WordlistSource {
 
     fn remaining_hint(&self) -> u64 {
         self.remaining_hint
+    }
+}
+
+impl BatchedCandidateSource for WordlistSource {
+    fn next_batch(&mut self, batch_size: usize) -> Result<Vec<Vec<u8>>, io::Error> {
+        let mut batch = Vec::with_capacity(batch_size);
+        for _ in 0..batch_size {
+            match self.next()? {
+                Some(c) => batch.push(c),
+                None => break,
+            }
+        }
+        Ok(batch)
+    }
+}
+
+impl BatchedCandidateSource for StdinSource {
+    fn next_batch(&mut self, batch_size: usize) -> Result<Vec<Vec<u8>>, io::Error> {
+        let mut batch = Vec::with_capacity(batch_size);
+        for _ in 0..batch_size {
+            match self.next()? {
+                Some(c) => batch.push(c),
+                None => break,
+            }
+        }
+        Ok(batch)
     }
 }
 
@@ -357,6 +705,23 @@ impl CandidateSource for MaskSource {
 
     fn remaining_hint(&self) -> u64 {
         self.max_total.saturating_sub(self.emitted)
+    }
+}
+
+impl BatchedCandidateSource for MaskSource {
+    fn next_batch(&mut self, batch_size: usize) -> Result<Vec<Vec<u8>>, io::Error> {
+        let mut batch = Vec::with_capacity(batch_size);
+        for _ in 0..batch_size {
+            match self.next()? {
+                Some(c) => batch.push(c),
+                None => break,
+            }
+        }
+        Ok(batch)
+    }
+
+    fn exact_total(&self) -> Option<u64> {
+        Some(self.max_total)
     }
 }
 

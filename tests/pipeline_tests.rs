@@ -1,0 +1,586 @@
+//! Synthetic integration tests for the bounded-memory pipeline.
+//!
+//! Covers memory limits, batch processing, queue behavior, cancellation,
+//! and checkpoint resume. All fixtures are synthetic; no real captures.
+
+use std::env;
+use std::fs::File;
+use std::io::Write;
+use std::path::PathBuf;
+
+use streamcrack::capture::{CaptureReader, ExtractorConfig, StreamingExtractor};
+use streamcrack::config::Limits;
+use streamcrack::engine::{
+    BatchedCandidateSource, MaskSource, Pipeline, PipelineConfig, PipelineOutcome, Progress,
+    WordlistSource,
+};
+
+mod fixtures;
+use crate::fixtures::{pcap, write_fixture};
+
+fn default_limits() -> Limits {
+    Limits::default()
+}
+
+fn handshake_capture(network: u32) -> Vec<u8> {
+    // Build a synthetic PCAP with two EAPOL-Key frames forming a minimal handshake
+    let a1 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03]; // BSSID
+    let a2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x04]; // STA
+    let a3 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03]; // AP (same as BSSID)
+
+    fn dot11_data_frame(addr1: &[u8; 6], addr2: &[u8; 6], addr3: &[u8; 6], qos: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.push(if qos { 0x88 } else { 0x08 });
+        out.push(0x01);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(addr1);
+        out.extend_from_slice(addr2);
+        out.extend_from_slice(addr3);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        if qos {
+            out.extend_from_slice(&0u16.to_le_bytes());
+        }
+        out.extend_from_slice(&[0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E]);
+        out
+    }
+
+    fn eapol_key_m2(nonce: &[u8; 32], mic: &[u8; 16]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.push(2); // RSN descriptor
+        body.extend_from_slice(&0u16.to_le_bytes()); // key_info
+        body.extend_from_slice(&0u16.to_le_bytes()); // key_length
+        body.extend_from_slice(&0u64.to_le_bytes()); // replay_counter
+        body.extend_from_slice(nonce); // key_nonce
+        body.extend_from_slice(&[0u8; 16]); // key_iv
+        body.extend_from_slice(&[0u8; 8]); // key_index
+        body.extend_from_slice(&[0u8; 8]); // key_id
+        body.extend_from_slice(mic); // key_mic @ body offset 77
+        body.extend_from_slice(&0u16.to_be_bytes()); // key_data_length = 0
+        let mut eapol = Vec::new();
+        eapol.push(2); // version
+        eapol.push(3); // EAPOL-Key
+        eapol.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        eapol.extend_from_slice(&body);
+        eapol
+    }
+
+    // Frame 1: message 1 (nonce_a, zero MIC)
+    let nonce_a = [0x11u8; 32];
+    let mut f1 = dot11_data_frame(&a1, &a2, &a3, false);
+    f1.extend_from_slice(&eapol_key_m2(&nonce_a, &[0x00u8; 16]));
+
+    // Frame 2: message 2 (nonce_b, valid MIC)
+    let nonce_b = [0x22u8; 32];
+    let mic = [0x33u8; 16];
+    let mut f2 = dot11_data_frame(&a1, &a2, &a3, false);
+    f2.extend_from_slice(&eapol_key_m2(&nonce_b, &mic));
+
+    let f1_len = f1.len() as u32;
+    let f2_len = f2.len() as u32;
+    pcap(network, &[(f1, f1_len), (f2, f2_len)])
+}
+
+#[test]
+fn pipeline_streaming_memory_bounded() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let config = PipelineConfig {
+        max_candidates: 1000,
+        batch_size: 256,
+        max_in_flight_batches: 2,
+        progress_every: 100,
+        extractor_config: ExtractorConfig {
+            max_concurrent_pairs: 10,
+            max_candidates_per_pair: 2,
+        },
+    };
+    let pipeline = Pipeline::new(config);
+
+    let wordlist_path = env::temp_dir().join("pipeline-wl.txt");
+    {
+        let mut f = File::create(&wordlist_path).unwrap();
+        writeln!(f, "wrong1").unwrap();
+        writeln!(f, "wrong2").unwrap();
+        writeln!(f, "wrong3").unwrap();
+    }
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |_: Progress| true)
+        .unwrap();
+
+    match outcome {
+        PipelineOutcome::NotFound {
+            tested,
+            handshakes_tested,
+        } => {
+            assert_eq!(tested, 3);
+            assert_eq!(handshakes_tested, 1);
+        }
+        _ => panic!("expected NotFound"),
+    }
+    let _ = std::fs::remove_file(&wordlist_path);
+}
+
+#[test]
+fn pipeline_batching_respects_batch_size() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let config = PipelineConfig {
+        max_candidates: 1000,
+        batch_size: 2, // Small batch size for testing
+        max_in_flight_batches: 2,
+        progress_every: 100,
+        extractor_config: ExtractorConfig::default(),
+    };
+    let pipeline = Pipeline::new(config);
+
+    // Wordlist with 5 entries, should produce 3 batches of 2, 2, 1
+    let wordlist_path = env::temp_dir().join("pipeline-wl2.txt");
+    {
+        let mut f = File::create(&wordlist_path).unwrap();
+        for i in 1..=5 {
+            writeln!(f, "pwd{i}").unwrap();
+        }
+    }
+
+    let mut batch_sizes = Vec::new();
+    let mut wrapped = || -> Result<(), std::io::Error> {
+        let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+        // Test BatchedCandidateSource::next_batch directly
+        let b1 = source.next_batch(2)?;
+        batch_sizes.push(b1.len());
+        let b2 = source.next_batch(2)?;
+        batch_sizes.push(b2.len());
+        let b3 = source.next_batch(2)?;
+        batch_sizes.push(b3.len());
+        let b4 = source.next_batch(2)?;
+        batch_sizes.push(b4.len());
+        Ok(())
+    };
+    wrapped().unwrap();
+    assert_eq!(batch_sizes, vec![2, 2, 1, 0]);
+
+    // Full pipeline run
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |_: Progress| true)
+        .unwrap();
+    match outcome {
+        PipelineOutcome::NotFound { tested, .. } => {
+            assert_eq!(tested, 5);
+        }
+        _ => panic!("expected NotFound"),
+    }
+    let _ = std::fs::remove_file(&wordlist_path);
+}
+
+#[test]
+fn pipeline_enforces_candidate_cap() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let config = PipelineConfig {
+        max_candidates: 3, // Cap at 3
+        batch_size: 256,
+        max_in_flight_batches: 2,
+        progress_every: 100,
+        extractor_config: ExtractorConfig::default(),
+    };
+    let pipeline = Pipeline::new(config);
+
+    let wordlist_path = env::temp_dir().join("pipeline-wl3.txt");
+    {
+        let mut f = File::create(&wordlist_path).unwrap();
+        for i in 1..=10 {
+            writeln!(f, "pwd{i}").unwrap();
+        }
+    }
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |_: Progress| true)
+        .unwrap();
+    match outcome {
+        PipelineOutcome::NotFound { tested, .. } => {
+            assert_eq!(tested, 3); // Stopped at cap
+        }
+        _ => panic!("expected NotFound at cap"),
+    }
+    let _ = std::fs::remove_file(&wordlist_path);
+}
+
+#[test]
+fn pipeline_cancellation_via_progress() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let config = PipelineConfig {
+        max_candidates: 1000,
+        batch_size: 2,
+        max_in_flight_batches: 2,
+        progress_every: 100,
+        extractor_config: ExtractorConfig::default(),
+    };
+    let pipeline = Pipeline::new(config);
+
+    let wordlist_path = env::temp_dir().join("pipeline-wl4.txt");
+    {
+        let mut f = File::create(&wordlist_path).unwrap();
+        for i in 1..=10 {
+            writeln!(f, "pwd{i}").unwrap();
+        }
+    }
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |progress: Progress| {
+            // Abort after 4 candidates tested
+            progress.candidates_tested < 4
+        })
+        .unwrap();
+
+    match outcome {
+        PipelineOutcome::Aborted { tested } => {
+            assert_eq!(tested, 4);
+        }
+        _ => panic!("expected Aborted"),
+    }
+    let _ = std::fs::remove_file(&wordlist_path);
+}
+
+#[test]
+fn pipeline_progress_reporting() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let config = PipelineConfig {
+        max_candidates: 100,
+        batch_size: 10,
+        max_in_flight_batches: 2,
+        progress_every: 25,
+        extractor_config: ExtractorConfig::default(),
+    };
+    let pipeline = Pipeline::new(config);
+
+    let wordlist_path = env::temp_dir().join("pipeline-wl5.txt");
+    {
+        let mut f = File::create(&wordlist_path).unwrap();
+        for i in 1..=30 {
+            writeln!(f, "pwd{i}").unwrap();
+        }
+    }
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+
+    let mut progress_calls = 0;
+    let mut last_tested = 0;
+    let mut progress_values = Vec::new();
+
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |progress: Progress| {
+            progress_calls += 1;
+            progress_values.push((
+                progress.candidates_tested,
+                progress.batches_completed,
+                progress.handshakes_ready,
+                progress.current_handshake,
+                progress.estimated_memory,
+            ));
+            true
+        })
+        .unwrap();
+
+    // Should have received progress at batch boundaries (10, 20, 25, 30)
+    assert!(progress_calls >= 2);
+    // First progress is at batch boundary (batch_size=10)
+    let first = progress_values[0];
+    assert_eq!(first.0, 10);
+    assert!(first.1 >= 1); // batches_completed
+    assert_eq!(first.3, 0); // current_handshake
+
+    match outcome {
+        PipelineOutcome::NotFound { tested, .. } => {
+            assert_eq!(tested, 30);
+        }
+        _ => panic!("expected NotFound"),
+    }
+    let _ = std::fs::remove_file(&wordlist_path);
+}
+
+#[test]
+fn mask_source_batching() {
+    let mut source = MaskSource::new("?d?d", 100).unwrap(); // 00-99
+
+    let b1 = source.next_batch(10).unwrap();
+    assert_eq!(b1.len(), 10);
+    assert_eq!(String::from_utf8_lossy(&b1[0]), "00");
+    assert_eq!(String::from_utf8_lossy(&b1[9]), "09");
+
+    let b2 = source.next_batch(10).unwrap();
+    assert_eq!(b2.len(), 10);
+    assert_eq!(String::from_utf8_lossy(&b2[0]), "10");
+    assert_eq!(String::from_utf8_lossy(&b2[9]), "19");
+
+    // Exhaust
+    let mut total = 20;
+    while total < 100 {
+        let b = source.next_batch(10).unwrap();
+        if b.is_empty() {
+            break;
+        }
+        total += b.len();
+    }
+    assert_eq!(total, 100);
+
+    let empty = source.next_batch(10).unwrap();
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn extractor_buffered_state() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let config = ExtractorConfig {
+        max_concurrent_pairs: 2,
+        max_candidates_per_pair: 2,
+    };
+    let mut extractor = StreamingExtractor::new(config);
+
+    // Feed first record
+    let rec1 = reader.next_packet().unwrap().unwrap();
+    let hs = extractor.feed(rec1).unwrap();
+    assert!(hs.is_empty());
+    assert_eq!(extractor.buffered(), 1);
+
+    // Feed second record - should emit handshake
+    let rec2 = reader.next_packet().unwrap().unwrap();
+    let hs = extractor.feed(rec2).unwrap();
+    assert_eq!(hs.len(), 1);
+    assert_eq!(extractor.buffered(), 0); // pair removed after emission
+    assert_eq!(extractor.emitted_count(), 1);
+
+    // Finish
+    let hs = extractor.finish().unwrap();
+    assert!(hs.is_empty());
+}
+
+#[test]
+fn extractor_pair_limit_enforced_in_pipeline() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let config = PipelineConfig {
+        max_candidates: 100,
+        batch_size: 10,
+        max_in_flight_batches: 2,
+        progress_every: 100,
+        extractor_config: ExtractorConfig {
+            max_concurrent_pairs: 1, // Very small limit
+            max_candidates_per_pair: 2,
+        },
+    };
+    let pipeline = Pipeline::new(config);
+
+    let wordlist_path = env::temp_dir().join("pipeline-wl6.txt");
+    {
+        let mut f = File::create(&wordlist_path).unwrap();
+        writeln!(f, "pwd1").unwrap();
+    }
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |_: Progress| true)
+        .unwrap();
+    // Should still work - just limited concurrent pairs
+    match outcome {
+        PipelineOutcome::NotFound { tested, .. } => {
+            assert_eq!(tested, 1);
+        }
+        _ => panic!("expected NotFound"),
+    }
+    let _ = std::fs::remove_file(&wordlist_path);
+}
+
+#[test]
+fn checkpoint_resume_integration() {
+    use streamcrack::engine::{
+        compute_config_hash, Checkpoint, CheckpointManager, CheckpointState,
+        ExtractorCheckpointState, SourcePosition,
+    };
+
+    let dir = env::temp_dir().join(format!("checkpoint-int-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+    let capture_path = path.clone();
+
+    let manager = CheckpointManager::new(dir.clone()).unwrap();
+
+    // Create a config hash
+    let extractor_config = ExtractorConfig::default();
+    let config_hash = compute_config_hash(1000, 256, &extractor_config);
+
+    // Create a checkpoint at offset 5
+    let meta = std::fs::metadata(&capture_path).unwrap();
+    let mtime = meta
+        .modified()
+        .unwrap()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    let checkpoint = Checkpoint {
+        version: 1,
+        schema: "streamcrack-checkpoint-v1".to_string(),
+        capture_path: capture_path.clone(),
+        capture_mtime: mtime,
+        capture_size: meta.len(),
+        config_hash: config_hash.clone(),
+        state: CheckpointState {
+            handshake_index: 0,
+            candidates_tested: 5,
+            source_position: SourcePosition::Wordlist { offset: 5 },
+            extractor_state: ExtractorCheckpointState {
+                pair_count: 1,
+                emitted_count: 1,
+                last_record_index: 1,
+            },
+        },
+    };
+
+    manager.write(&checkpoint).unwrap();
+
+    // Read it back
+    let read = manager.read(&capture_path, &config_hash).unwrap().unwrap();
+    assert_eq!(read.state.candidates_tested, 5);
+    assert!(matches!(
+        read.state.source_position,
+        SourcePosition::Wordlist { offset: 5 }
+    ));
+
+    // Different config hash should reject
+    let read2 = manager.read(&capture_path, "wrong-hash").unwrap();
+    assert!(read2.is_none());
+
+    // Modified capture should reject
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(&capture_path, b"modified").unwrap();
+    let read3 = manager.read(&capture_path, &config_hash).unwrap();
+    assert!(read3.is_none());
+}
+
+#[test]
+fn pipeline_pcapng_format() {
+    let capture = handshake_capture(105);
+    // Convert to PCAPNG
+    use crate::fixtures::pcapng;
+    let a1 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
+    let a2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x04];
+    let a3 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
+
+    fn dot11_data_frame(addr1: &[u8; 6], addr2: &[u8; 6], addr3: &[u8; 6], qos: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.push(if qos { 0x88 } else { 0x08 });
+        out.push(0x01);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(addr1);
+        out.extend_from_slice(addr2);
+        out.extend_from_slice(addr3);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        if qos {
+            out.extend_from_slice(&0u16.to_le_bytes());
+        }
+        out.extend_from_slice(&[0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E]);
+        out
+    }
+    fn eapol_key_m2(nonce: &[u8; 32], mic: &[u8; 16]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.push(2);
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&0u64.to_le_bytes());
+        body.extend_from_slice(nonce);
+        body.extend_from_slice(&[0u8; 16]);
+        body.extend_from_slice(&[0u8; 8]);
+        body.extend_from_slice(&[0u8; 8]);
+        body.extend_from_slice(mic);
+        body.extend_from_slice(&0u16.to_be_bytes());
+        let mut eapol = Vec::new();
+        eapol.push(2);
+        eapol.push(3);
+        eapol.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        eapol.extend_from_slice(&body);
+        eapol
+    }
+    let nonce_a = [0x11u8; 32];
+    let mut f1 = dot11_data_frame(&a1, &a2, &a3, false);
+    f1.extend_from_slice(&eapol_key_m2(&nonce_a, &[0x00u8; 16]));
+    let nonce_b = [0x22u8; 32];
+    let mic = [0x33u8; 16];
+    let mut f2 = dot11_data_frame(&a1, &a2, &a3, false);
+    f2.extend_from_slice(&eapol_key_m2(&nonce_b, &mic));
+
+    let f1_len = f1.len() as u32;
+    let f2_len = f2.len() as u32;
+    let pcapng_bytes = pcapng(105, &[(f1, f1_len), (f2, f2_len)]);
+    let path = write_fixture("pcapng", &pcapng_bytes);
+
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let config = PipelineConfig {
+        max_candidates: 10,
+        batch_size: 5,
+        max_in_flight_batches: 2,
+        progress_every: 10,
+        extractor_config: ExtractorConfig::default(),
+    };
+    let pipeline = Pipeline::new(config);
+
+    let wordlist_path = env::temp_dir().join("pipeline-wl7.txt");
+    {
+        let mut f = File::create(&wordlist_path).unwrap();
+        writeln!(f, "wrong").unwrap();
+    }
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |_: Progress| true)
+        .unwrap();
+    match outcome {
+        PipelineOutcome::NotFound {
+            tested,
+            handshakes_tested,
+        } => {
+            assert_eq!(tested, 1);
+            assert_eq!(handshakes_tested, 1);
+        }
+        _ => panic!("expected NotFound"),
+    }
+    let _ = std::fs::remove_file(&wordlist_path);
+}

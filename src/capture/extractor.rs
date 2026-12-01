@@ -1,0 +1,326 @@
+//! Streaming WPA2 handshake extractor with bounded memory.
+//!
+//! Consumes packet records one at a time and emits complete handshakes
+//! as soon as both EAPOL-Key messages for a MAC pair are observed.
+//! Internal state is bounded by explicit limits on concurrent pairs and
+//! stored candidates per pair.
+
+use crate::capture::{EapolCandidate, PacketRecord};
+use crate::domain::wpa2::{EapolFrame, Handshake, MacAddr, Nonce};
+use std::collections::{HashMap, VecDeque};
+
+/// Configuration limits for the streaming extractor.
+#[derive(Debug, Clone)]
+pub struct ExtractorConfig {
+    /// Maximum number of concurrent MAC pairs to track.
+    /// When exceeded, the least-recently-seen pair is evicted.
+    pub max_concurrent_pairs: usize,
+    /// Maximum EAPOL candidates to retain per pair (minimum 2).
+    pub max_candidates_per_pair: usize,
+}
+
+impl Default for ExtractorConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent_pairs: 1024,
+            max_candidates_per_pair: 2,
+        }
+    }
+}
+
+/// Per-pair state for handshake assembly.
+#[derive(Debug)]
+struct PairState {
+    candidates: VecDeque<EapolCandidate>,
+    last_seen: u64, // record index for LRU
+}
+
+/// Streaming handshake extractor.
+pub struct StreamingExtractor {
+    config: ExtractorConfig,
+    ssids: HashMap<[u8; 6], Vec<u8>>,
+    pairs: HashMap<([u8; 6], [u8; 6]), PairState>,
+    record_index: u64,
+    emitted_count: usize,
+}
+
+impl StreamingExtractor {
+    /// Create a new extractor with the given configuration.
+    pub fn new(config: ExtractorConfig) -> Self {
+        Self {
+            config,
+            ssids: HashMap::new(),
+            pairs: HashMap::new(),
+            record_index: 0,
+            emitted_count: 0,
+        }
+    }
+
+    /// Feed one packet record; returns any complete handshakes discovered.
+    pub fn feed(&mut self, record: PacketRecord) -> Result<Vec<Handshake>, crate::error::Error> {
+        self.record_index = record.index;
+
+        // Extract SSID from beacons
+        if let Some((bssid, ssid)) =
+            crate::capture::extract_beacon_bssid_ssid(record.link_type, &record.payload)
+        {
+            self.ssids.entry(bssid).or_insert(ssid);
+        }
+
+        // Extract EAPOL candidate
+        if let Some(cand) = crate::capture::extract_from_packet(record.link_type, &record.payload) {
+            let pair = if cand.mac_a <= cand.mac_b {
+                (cand.mac_a, cand.mac_b)
+            } else {
+                (cand.mac_b, cand.mac_a)
+            };
+
+            let state = self.pairs.entry(pair).or_insert_with(|| PairState {
+                candidates: VecDeque::new(),
+                last_seen: record.index,
+            });
+            state.last_seen = record.index;
+
+            // Add candidate, enforce per-pair limit
+            state.candidates.push_back(cand);
+            while state.candidates.len() > self.config.max_candidates_per_pair {
+                state.candidates.pop_front();
+            }
+
+            // Enforce global pair limit (LRU eviction)
+            if self.pairs.len() > self.config.max_concurrent_pairs {
+                self.evict_lru_pair();
+            }
+
+            // Check if this pair now has a complete handshake
+            if let Some(handshake) = self.try_assemble_handshake(pair)? {
+                return Ok(vec![handshake]);
+            }
+        }
+
+        Ok(Vec::new())
+    }
+
+    /// Signal end of stream; flush any pending complete handshakes.
+    pub fn finish(&mut self) -> Result<Vec<Handshake>, crate::error::Error> {
+        let mut out = Vec::new();
+        let pairs: Vec<_> = self.pairs.keys().cloned().collect();
+        for pair in pairs {
+            if let Some(handshake) = self.try_assemble_handshake(pair)? {
+                out.push(handshake);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Current number of buffered MAC pairs (for flow control).
+    pub fn buffered(&self) -> usize {
+        self.pairs.len()
+    }
+
+    /// Total handshakes emitted so far.
+    pub fn emitted_count(&self) -> usize {
+        self.emitted_count
+    }
+
+    fn evict_lru_pair(&mut self) {
+        if let Some((&lru_pair, _)) = self.pairs.iter().min_by_key(|(_, s)| s.last_seen) {
+            self.pairs.remove(&lru_pair);
+        }
+    }
+
+    fn try_assemble_handshake(
+        &mut self,
+        pair: ([u8; 6], [u8; 6]),
+    ) -> Result<Option<Handshake>, crate::error::Error> {
+        let state = match self.pairs.get(&pair) {
+            Some(s) if s.candidates.len() >= 2 => s,
+            _ => return Ok(None),
+        };
+
+        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) = (
+            state.candidates[0].key_nonce,
+            state.candidates[1].key_mic,
+            state.candidates[1].key_nonce,
+        ) else {
+            return Ok(None);
+        };
+
+        let ssid = self
+            .ssids
+            .get(&pair.0)
+            .cloned()
+            .or_else(|| self.ssids.get(&pair.1).cloned())
+            .unwrap_or_default();
+
+        let m2 = EapolFrame {
+            descriptor_type: 2,
+            key_info: 0,
+            key_length: 0,
+            replay_counter: [0; 8],
+            key_nonce: Nonce::from_bytes(nonce_b),
+            key_mic: mic_b,
+            mic_offset_within_raw: state.candidates[1].mic_offset,
+            raw: state.candidates[1].eapol.clone(),
+        };
+
+        let handshake = Handshake {
+            ssid,
+            ap_mac: MacAddr::from_bytes(pair.0),
+            sta_mac: MacAddr::from_bytes(pair.1),
+            a_nonce: Nonce::from_bytes(nonce_a),
+            s_nonce: Nonce::from_bytes(nonce_b),
+            m2,
+        };
+
+        self.emitted_count += 1;
+        // Remove this pair after emitting to avoid duplicate emission
+        self.pairs.remove(&pair);
+
+        Ok(Some(handshake))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::PacketRecord;
+
+    fn dot11_data_frame(addr1: &[u8; 6], addr2: &[u8; 6], addr3: &[u8; 6], qos: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.push(if qos { 0x88 } else { 0x08 });
+        out.push(0x01);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(addr1);
+        out.extend_from_slice(addr2);
+        out.extend_from_slice(addr3);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        if qos {
+            out.extend_from_slice(&0u16.to_le_bytes());
+        }
+        out.extend_from_slice(&[0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E]);
+        out
+    }
+
+    fn eapol_key_m2(nonce: &[u8; 32], mic: &[u8; 16]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.push(2);
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&0u64.to_le_bytes());
+        body.extend_from_slice(nonce);
+        body.extend_from_slice(&[0u8; 16]);
+        body.extend_from_slice(&[0u8; 8]);
+        body.extend_from_slice(&[0u8; 8]);
+        body.extend_from_slice(mic);
+        body.extend_from_slice(&0u16.to_be_bytes());
+        let mut eapol = Vec::new();
+        eapol.push(2);
+        eapol.push(3);
+        eapol.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        eapol.extend_from_slice(&body);
+        eapol
+    }
+
+    #[test]
+    fn extractor_emits_on_second_frame() {
+        let a1 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
+        let a2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x04];
+        let a3 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
+        let nonce1 = [0x11u8; 32];
+        let nonce2 = [0x22u8; 32];
+        let mic = [0x33u8; 16];
+
+        let mut extractor = StreamingExtractor::new(ExtractorConfig::default());
+
+        // First EAPOL (message 1)
+        let mut p1 = dot11_data_frame(&a1, &a2, &a3, false);
+        p1.extend_from_slice(&eapol_key_m2(&nonce1, &[0x00u8; 16]));
+        let rec1 = PacketRecord {
+            index: 0,
+            timestamp: 0,
+            caplen: p1.len() as u32,
+            orig_len: p1.len() as u32,
+            payload: p1,
+            link_type: 105,
+        };
+        let hs = extractor.feed(rec1).unwrap();
+        assert!(hs.is_empty());
+        assert_eq!(extractor.buffered(), 1);
+
+        // Second EAPOL (message 2) - should emit handshake
+        let mut p2 = dot11_data_frame(&a1, &a2, &a3, false);
+        p2.extend_from_slice(&eapol_key_m2(&nonce2, &mic));
+        let rec2 = PacketRecord {
+            index: 1,
+            timestamp: 0,
+            caplen: p2.len() as u32,
+            orig_len: p2.len() as u32,
+            payload: p2,
+            link_type: 105,
+        };
+        let hs = extractor.feed(rec2).unwrap();
+        assert_eq!(hs.len(), 1);
+        assert_eq!(hs[0].m2.key_mic, mic);
+    }
+
+    #[test]
+    fn extractor_finishes_with_pending() {
+        let a1 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
+        let a2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x04];
+        let a3 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
+        let nonce1 = [0x11u8; 32];
+        let nonce2 = [0x22u8; 32];
+        let mic = [0x33u8; 16];
+
+        let mut extractor = StreamingExtractor::new(ExtractorConfig::default());
+
+        // Only first EAPOL
+        let mut p1 = dot11_data_frame(&a1, &a2, &a3, false);
+        p1.extend_from_slice(&eapol_key_m2(&nonce1, &[0x00u8; 16]));
+        let rec1 = PacketRecord {
+            index: 0,
+            timestamp: 0,
+            caplen: p1.len() as u32,
+            orig_len: p1.len() as u32,
+            payload: p1,
+            link_type: 105,
+        };
+        extractor.feed(rec1).unwrap();
+
+        // finish() should not emit (incomplete)
+        let hs = extractor.finish().unwrap();
+        assert!(hs.is_empty());
+    }
+
+    #[test]
+    fn extractor_enforces_pair_limit() {
+        let config = ExtractorConfig {
+            max_concurrent_pairs: 2,
+            max_candidates_per_pair: 2,
+        };
+        let mut extractor = StreamingExtractor::new(config);
+
+        // Create 3 distinct pairs, each with 1 frame
+        // Pair 0: BSSID=aa:bb:cc:dd:ee:00, STA=aa:bb:cc:dd:ee:01
+        // Pair 1: BSSID=aa:bb:cc:dd:ee:02, STA=aa:bb:cc:dd:ee:03
+        // Pair 2: BSSID=aa:bb:cc:dd:ee:04, STA=aa:bb:cc:dd:ee:05
+        for i in 0..3 {
+            let bssid = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, (i * 2) as u8];
+            let sta = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, (i * 2 + 1) as u8];
+            let mut p = dot11_data_frame(&bssid, &sta, &bssid, false);
+            p.extend_from_slice(&eapol_key_m2(&[0x11u8; 32], &[0x00u8; 16]));
+            let rec = PacketRecord {
+                index: i,
+                timestamp: 0,
+                caplen: p.len() as u32,
+                orig_len: p.len() as u32,
+                payload: p,
+                link_type: 105,
+            };
+            extractor.feed(rec).unwrap();
+        }
+        // Should only have 2 pairs (LRU evicted the first)
+        assert_eq!(extractor.buffered(), 2);
+    }
+}

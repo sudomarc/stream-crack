@@ -8,13 +8,14 @@ use std::fs::File;
 use std::io::Write;
 use std::process::ExitCode;
 
-use crate::capture::{CaptureReader, PacketRecord, extract_handshakes};
+use crate::capture::CaptureReader;
 use crate::cli::Cli;
 use crate::config::Config;
 use crate::domain::classify_link_type;
 use crate::domain::{CaptureFormat, CaptureSummary, FrameMetadata};
 use crate::engine::{
-    CandidateSource, CrackConfig, CrackEngine, CrackOutcome, MaskSource, WordlistSource,
+    BatchedCandidateSource, CrackOutcome, MaskSource, Pipeline, PipelineConfig, PipelineOutcome,
+    WordlistSource,
 };
 use crate::error::{Error, Result};
 use crate::tui;
@@ -191,10 +192,9 @@ fn write_report(summary: &CaptureSummary, output: &std::path::Path) -> Result<()
 
 /// Offline WPA2 PSK recovery against one capture file.
 ///
-/// Reads every candidate EAPOL handshake from the capture, takes the first
-/// one, and verifies candidates from `--wordlist` or `--mask` against it
-/// until a match, source exhaustion, or the configured caps are hit. All
-/// processing is offline; nothing is sent to the network.
+/// Streams packets from the capture, extracts handshakes incrementally,
+/// and verifies candidates from `--wordlist` or `--mask` against them
+/// using a bounded-memory pipeline with batching and progress reporting.
 fn run_crack(
     config: &Config,
     wordlist: Option<std::path::PathBuf>,
@@ -215,47 +215,36 @@ fn run_crack(
     let file = File::open(&config.input)?;
     let mut reader = CaptureReader::new(file, &config.limits)?;
 
-    // Stream records into a bounded vec; the reader already enforces
-    // max_packet_size per payload. Cap retained records too.
-    let mut records: Vec<PacketRecord> = Vec::new();
-    for record in &mut reader {
-        if records.len() >= config.limits.max_record_count as usize {
-            return Err(Error::LimitExceeded {
-                message: format!(
-                    "record count exceeds max_record_count {}",
-                    config.limits.max_record_count
-                ),
-            });
-        }
-        records.push(record?);
-    }
-
-    let mut handshakes = extract_handshakes(&records);
-    let handshake = handshakes.pop().ok_or_else(|| Error::MalformedCapture {
-        message: "no WPA2 handshake (two EAPOL-Key messages on one MAC pair) found in capture"
-            .to_string(),
-    })?;
-
-    let engine = CrackEngine::new(CrackConfig {
-        max_candidates: (config.limits.max_memory as u64) / 1024u64,
-        progress_every: 10_000,
-    });
-
-    let mut source: Box<dyn CandidateSource> = match (wordlist, mask) {
+    let mut source: Box<dyn BatchedCandidateSource> = match (wordlist, mask) {
         (Some(path), None) => Box::new(WordlistSource::open(path)?),
         (None, Some(pattern)) => Box::new(MaskSource::new(&pattern, u64::MAX)?),
         _ => unreachable!("CLI validation ensures exactly one of --wordlist/--mask"),
     };
 
+    let pipeline = Pipeline::new(PipelineConfig {
+        max_candidates: config.limits.max_memory as u64 / 1024,
+        batch_size: 256,
+        max_in_flight_batches: 4,
+        progress_every: 10_000,
+        extractor_config: Default::default(),
+    });
+
     let mut last_reported: u64 = 0;
-    let outcome = engine.run(&handshake, source.as_mut(), |tested| {
-        if tested - last_reported >= 10_000 {
-            last_reported = tested;
-            eprint!("\rcandidates tested: {tested}");
+    let outcome = pipeline.run(&mut source, &mut reader, |progress| {
+        if progress.candidates_tested - last_reported >= 10_000 {
+            last_reported = progress.candidates_tested;
+            eprint!("\rcandidates tested: {}", progress.candidates_tested);
         }
         true
-    });
+    })?;
     eprintln!();
 
-    outcome.map_err(Error::Io)
+    // Convert PipelineOutcome to CrackOutcome for compatibility
+    match outcome {
+        PipelineOutcome::Found {
+            password, tested, ..
+        } => Ok(CrackOutcome::Found { password, tested }),
+        PipelineOutcome::NotFound { tested, .. } => Ok(CrackOutcome::NotFound { tested }),
+        PipelineOutcome::Aborted { tested } => Ok(CrackOutcome::Aborted { tested }),
+    }
 }
