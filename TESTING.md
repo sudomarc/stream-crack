@@ -16,3 +16,17 @@ Use synthetic or redistributable fixtures with documented provenance. Never comm
 
 ## Reporting
 Record the exact commands run and their outcomes. Do not describe unexecuted checks as passing.
+
+
+## Pipeline regression coverage
+
+Use synthetic fixtures to verify that the pipeline consumes the complete capture,
+including records after the first complete handshake; discovers more than one
+handshake within the configured retention limit; restarts rewindable sources for
+each handshake; and reports a resource-limit error when the handshake cap is
+exceeded. Include oversized dictionary lines, including lines without a newline,
+and verify that the next valid line remains readable.
+
+EAPOL fixtures must set realistic pairwise M1/M2 Key Information flags. Cover
+duplicate, out-of-order, truncated, and unrelated EAPOL-Key messages. Keep stdin's
+non-rewindable behavior explicit in tests and documentation.
