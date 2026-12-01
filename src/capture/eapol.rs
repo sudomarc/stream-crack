@@ -219,26 +219,31 @@ fn unicast_macs(a1: &[u8; 6], a2: &[u8; 6], a3: &[u8; 6]) -> Option<([u8; 6], [u
 pub struct EapolCandidate {
     pub mac_a: [u8; 6],
     pub mac_b: [u8; 6],
+    pub descriptor_type: u8,
     pub key_info: u16,
+    pub key_length: u16,
+    pub replay_counter: [u8; 8],
     pub key_nonce: Option<[u8; 32]>,
     pub key_mic: Option<[u8; 16]>,
-    /// Offset of key_mic within `eapol` (verified against WPA2 fixed layout).
+    /// Offset of key_mic within eapol (verified against WPA2 fixed layout).
     pub mic_offset: usize,
     pub eapol: Vec<u8>,
 }
 
 impl EapolCandidate {
-    /// True for a pairwise M1 (ACK set, MIC clear).
+    /// True for a pairwise WPA2 M1 (ACK set, MIC clear).
     pub fn is_message1(&self) -> bool {
-        self.key_info & 0x0008 != 0
+        self.descriptor_type == 2
+            && self.key_info & 0x0008 != 0
             && self.key_info & 0x0007 == 0x0002
             && self.key_info & 0x0080 != 0
             && self.key_info & 0x0100 == 0
     }
 
-    /// True for a pairwise M2 (ACK clear, MIC set).
+    /// True for a pairwise WPA2 M2 (ACK clear, MIC set).
     pub fn is_message2(&self) -> bool {
-        self.key_info & 0x0008 != 0
+        self.descriptor_type == 2
+            && self.key_info & 0x0008 != 0
             && self.key_info & 0x0007 == 0x0002
             && self.key_info & 0x0080 == 0
             && self.key_info & 0x0100 != 0
@@ -247,7 +252,7 @@ impl EapolCandidate {
 
 /// Extract at most one EAPOL-Key message from one packet payload.
 ///
-/// Returns `None` for non-802.11, non-data, non-EAPOL, or malformed packets.
+/// Returns None for non-802.11, non-data, non-EAPOL, or malformed packets.
 pub fn extract_from_packet(link_type: u32, payload: &[u8]) -> Option<EapolCandidate> {
     let bytes = match link_type {
         127 => {
@@ -260,58 +265,59 @@ pub fn extract_from_packet(link_type: u32, payload: &[u8]) -> Option<EapolCandid
 
     let dot11 = parse_80211_data(bytes)?;
     let eapol_start = dot11.llc_offset;
-    if bytes.len() < eapol_start + 4 {
-        return None;
-    }
-    // EAPOL header: version(1), type(1), length(2 BE). Retain only the
-    // declared EAPOL frame; trailing packet bytes may be padding.
     let header_end = eapol_start.checked_add(4)?;
     let header = bytes.get(eapol_start..header_end)?;
     if header[1] != 3 {
         return None;
     }
-    let eapol_len = u16::from_be_bytes([header[2], header[3]]) as usize;
-    if eapol_len == 0 {
+
+    let eapol_len = usize::from(u16::from_be_bytes([header[2], header[3]]));
+    if eapol_len < 99 {
         return None;
     }
     let eapol_end = header_end.checked_add(eapol_len)?;
-    let eapol = bytes.get(eapol_start..eapol_end)?.to_vec();
-    let body = &eapol[4..];
-
-    // WPA2 RSN EAPOL-Key fixed layout:
-    // type(1) key_info(2) key_length(2) replay_counter(8) key_nonce(32)
-    // key_iv(16) key_index(8) key_id(8) key_mic(16) key_data_length(2) ...
-    if body.len() < 95 {
+    let eapol_body = bytes.get(header_end..eapol_end)?;
+    // EAPOL-Key fixed body is 95 bytes, followed by exactly key_data_length
+    // bytes. Reject both a short declared body and contradictory inner length.
+    if eapol_body.len() < 95 || eapol_body[0] != 2 {
         return None;
     }
-    let descriptor_type = body[0];
-    if descriptor_type != 2 {
-        return None; // only WPA2/RSN
+    let key_data_len = usize::from(u16::from_be_bytes([
+        eapol_body[93],
+        eapol_body[94],
+    ]));
+    if 95usize.checked_add(key_data_len)? != eapol_body.len() {
+        return None;
     }
 
-    let key_info = u16::from_be_bytes([body[1], body[2]]);
-    let key_nonce = body[13..45].try_into().ok();
-    let key_mic = body[77..93].try_into().ok();
-    let mic_offset_in_eapol = 4 + 77usize;
-
+    let descriptor_type = eapol_body[0];
+    let key_info = u16::from_be_bytes([eapol_body[1], eapol_body[2]]);
+    let key_length = u16::from_be_bytes([eapol_body[3], eapol_body[4]]);
+    let replay_counter = eapol_body[5..13].try_into().ok()?;
+    let key_nonce = eapol_body[13..45].try_into().ok();
+    let key_mic = eapol_body[77..93].try_into().ok();
     let (mac_a, mac_b) = unicast_macs(&dot11.addr1, &dot11.addr2, &dot11.addr3)?;
 
     Some(EapolCandidate {
         mac_a,
         mac_b,
+        descriptor_type,
         key_info,
+        key_length,
+        replay_counter,
         key_nonce,
         key_mic,
-        mic_offset: mic_offset_in_eapol,
-        eapol,
+        mic_offset: 4 + 77,
+        eapol: bytes[eapol_start..eapol_end].to_vec(),
     })
 }
 
-/// Extract the (BSSID, SSID) announced by a beacon frame.
+/// Extract an SSID associated with a BSSID from supported management frames.
 ///
-/// Beacon = management frame (type 0), subtype 8. Fixed fields (timestamp,
-/// interval, capability) occupy bytes 24..36; information elements follow.
-/// Returns None for anything that isn't a beacon with a decodable SSID IE.
+/// Beacon/probe-response SSID elements follow the 12-byte fixed body. An
+/// association request carries its requested SSID after 4 fixed bytes, and a
+/// reassociation request after 10. Empty or oversized SSID elements are not
+/// useful for deriving a WPA2 PMK and are ignored.
 pub fn extract_beacon_bssid_ssid(link_type: u32, payload: &[u8]) -> Option<([u8; 6], Vec<u8>)> {
     let bytes = match link_type {
         127 => {
@@ -322,46 +328,149 @@ pub fn extract_beacon_bssid_ssid(link_type: u32, payload: &[u8]) -> Option<([u8;
         _ => return None,
     };
 
-    if bytes.len() < 36 {
+    if bytes.len() < 24 {
         return None;
     }
     let fc = u16::from_le_bytes([bytes[0], bytes[1]]);
     if (fc >> 2) & 0x3 != 0 {
-        return None; // not a management frame
+        return None;
     }
-    if ((fc >> 4) & 0xF) != 8 {
-        return None; // not a beacon
-    }
-    let bssid = bytes[10..16].try_into().ok()?;
-    let ies = &bytes[36..];
 
-    let mut i = 0;
-    while i + 2 <= ies.len() {
-        let tag = ies[i];
-        let len = ies[i + 1] as usize;
-        let end = i.checked_add(2)?.checked_add(len)?;
-        if end > ies.len() {
-            break;
+    let subtype = (fc >> 4) & 0x0F;
+    let ies_offset = match subtype {
+        8 | 5 if bytes.len() >= 36 => 36, // Beacon or Probe Response
+        0 if bytes.len() >= 28 => 28,    // Association Request
+        2 if bytes.len() >= 34 => 34,    // Reassociation Request
+        _ => return None,
+    };
+
+    let bssid: [u8; 6] = bytes[16..22].try_into().ok()?;
+    let ies = &bytes[ies_offset..];
+    let mut offset = 0usize;
+    while offset.checked_add(2)? <= ies.len() {
+        let tag = ies[offset];
+        let len = usize::from(ies[offset + 1]);
+        let value_start = offset.checked_add(2)?;
+        let value_end = value_start.checked_add(len)?;
+        if value_end > ies.len() {
+            return None;
         }
         if tag == 0 {
-            return Some((bssid, ies[i + 2..end].to_vec()));
+            if (1..=32).contains(&len) {
+                return Some((bssid, ies[value_start..value_end].to_vec()));
+            }
+            if len == 0 {
+                return None;
+            }
         }
-        i = end;
+        offset = value_end;
     }
     None
 }
 
-/// Reassemble WPA2 4-way handshakes from packet records.
+/// Assemble all complete, non-contradictory M1/M2 pairs for one MAC pair.
 ///
-/// Selects pairwise M1 and M2 messages per unicast MAC pair using the
-/// descriptor-version, ACK, and MIC Key Information bits. PTK computation
-/// sorts both MACs and nonces internally, so endpoint direction does not matter. The SSID is taken from beacons
-/// announcing either endpoint, or left empty when no beacon was seen — an
-/// empty SSID still derives a valid PMK (PBKDF2 salt can be empty).
+/// M1 and M2 must share the same Replay Counter. Retransmissions with identical
+/// nonce/MIC values collapse naturally; conflicting values for one counter
+/// invalidate that counter rather than being paired arbitrarily. An SSID is
+/// mandatory: an empty SSID is not treated as a validated network identity.
+pub(crate) fn assemble_pair_handshakes(
+    candidates: &[EapolCandidate],
+    mac_a: [u8; 6],
+    mac_b: [u8; 6],
+    ssid: &[u8],
+) -> Vec<Handshake> {
+    if ssid.is_empty() {
+        return Vec::new();
+    }
+
+    let mut handled_counters: Vec<[u8; 8]> = Vec::new();
+    let mut out = Vec::new();
+
+    for first_m1 in candidates.iter().filter(|candidate| candidate.is_message1()) {
+        let replay_counter = first_m1.replay_counter;
+        if handled_counters.contains(&replay_counter) {
+            continue;
+        }
+        handled_counters.push(replay_counter);
+
+        let m1s: Vec<_> = candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.is_message1() && candidate.replay_counter == replay_counter
+            })
+            .collect();
+        let Some(m1) = m1s.first().copied() else {
+            continue;
+        };
+        let Some(a_nonce) = m1.key_nonce else {
+            continue;
+        };
+        if a_nonce.iter().all(|byte| *byte == 0)
+            || m1s.iter().any(|candidate| {
+                candidate.key_nonce != Some(a_nonce) || candidate.key_length != m1.key_length
+            })
+        {
+            continue;
+        }
+
+        let m2s: Vec<_> = candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.is_message2() && candidate.replay_counter == replay_counter
+            })
+            .collect();
+        let Some(m2) = m2s.first().copied() else {
+            continue;
+        };
+        let (Some(s_nonce), Some(mic)) = (m2.key_nonce, m2.key_mic) else {
+            continue;
+        };
+        if s_nonce.iter().all(|byte| *byte == 0)
+            || mic.iter().all(|byte| *byte == 0)
+            || m2s.iter().any(|candidate| {
+                candidate.key_nonce != Some(s_nonce)
+                    || candidate.key_mic != Some(mic)
+                    || candidate.key_length != m2.key_length
+            })
+        {
+            continue;
+        }
+
+        let m2_frame = EapolFrame {
+            descriptor_type: m2.descriptor_type,
+            key_info: m2.key_info,
+            key_length: m2.key_length,
+            replay_counter,
+            key_nonce: Nonce::from_bytes(s_nonce),
+            key_mic: mic,
+            mic_offset_within_raw: m2.mic_offset,
+            raw: m2.eapol.clone(),
+        };
+
+        out.push(Handshake {
+            ssid: ssid.to_vec(),
+            ap_mac: MacAddr::from_bytes(mac_a),
+            sta_mac: MacAddr::from_bytes(mac_b),
+            a_nonce: Nonce::from_bytes(a_nonce),
+            s_nonce: Nonce::from_bytes(s_nonce),
+            m2: m2_frame,
+        });
+    }
+
+    out
+}
+
+/// Reassemble WPA2 handshakes from packet records.
+///
+/// M1/M2 classification uses the descriptor-version, ACK, and MIC bits, and
+/// pairing additionally requires a matching Replay Counter and consistent
+/// retransmissions. SSID discovery is performed across the complete slice,
+/// so a supported management frame may appear before or after EAPOL.
 pub fn extract_handshakes(records: &[PacketRecord]) -> Vec<Handshake> {
     let mut ssids: HashMap<[u8; 6], Vec<u8>> = HashMap::new();
-    for rec in records {
-        if let Some((bssid, ssid)) = extract_beacon_bssid_ssid(rec.link_type, &rec.payload)
+    for record in records {
+        if let Some((bssid, ssid)) = extract_beacon_bssid_ssid(record.link_type, &record.payload)
             .filter(|(bssid, _)| ssids.len() < 1024 || ssids.contains_key(bssid))
         {
             ssids.entry(bssid).or_insert(ssid);
@@ -369,57 +478,40 @@ pub fn extract_handshakes(records: &[PacketRecord]) -> Vec<Handshake> {
     }
 
     let mut by_pair: HashMap<([u8; 6], [u8; 6]), Vec<EapolCandidate>> = HashMap::new();
-    for rec in records {
-        if let Some(cand) = extract_from_packet(rec.link_type, &rec.payload) {
-            let pair = if cand.mac_a <= cand.mac_b {
-                (cand.mac_a, cand.mac_b)
+    for record in records {
+        if let Some(candidate) = extract_from_packet(record.link_type, &record.payload) {
+            let pair = if candidate.mac_a <= candidate.mac_b {
+                (candidate.mac_a, candidate.mac_b)
             } else {
-                (cand.mac_b, cand.mac_a)
+                (candidate.mac_b, candidate.mac_a)
             };
             if by_pair.len() < 1024 || by_pair.contains_key(&pair) {
                 let candidates = by_pair.entry(pair).or_default();
-                if candidates.len() < 8 {
-                    candidates.push(cand);
+                let duplicate = candidates.iter().any(|existing| {
+                    existing.key_info == candidate.key_info
+                        && existing.replay_counter == candidate.replay_counter
+                        && existing.key_nonce == candidate.key_nonce
+                        && existing.key_mic == candidate.key_mic
+                        && existing.key_length == candidate.key_length
+                });
+                if !duplicate && candidates.len() < 8 {
+                    candidates.push(candidate);
                 }
             }
         }
     }
 
     let mut out = Vec::new();
-    for ((mac_a, mac_b), cands) in by_pair {
-        let (Some(m1), Some(m2)) = (
-            cands.iter().find(|candidate| candidate.is_message1()),
-            cands.iter().find(|candidate| candidate.is_message2()),
-        ) else {
+    for ((mac_a, mac_b), candidates) in by_pair {
+        let Some(ssid) = ssids.get(&mac_a).or_else(|| ssids.get(&mac_b)) else {
             continue;
         };
-        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) = (m1.key_nonce, m2.key_mic, m2.key_nonce)
-        else {
-            continue;
-        };
-        let ssid = ssids
-            .get(&mac_a)
-            .cloned()
-            .or_else(|| ssids.get(&mac_b).cloned())
-            .unwrap_or_default();
-        let m2 = EapolFrame {
-            descriptor_type: 2,
-            key_info: m2.key_info,
-            key_length: 0,
-            replay_counter: [0; 8],
-            key_nonce: Nonce::from_bytes(nonce_b),
-            key_mic: mic_b,
-            mic_offset_within_raw: m2.mic_offset,
-            raw: m2.eapol.clone(),
-        };
-        out.push(Handshake {
+        out.extend(assemble_pair_handshakes(
+            &candidates,
+            mac_a,
+            mac_b,
             ssid,
-            ap_mac: MacAddr::from_bytes(mac_a),
-            sta_mac: MacAddr::from_bytes(mac_b),
-            a_nonce: Nonce::from_bytes(nonce_a),
-            s_nonce: Nonce::from_bytes(nonce_b),
-            m2,
-        });
+        ));
     }
     out
 }
