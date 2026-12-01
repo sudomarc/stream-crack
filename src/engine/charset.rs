@@ -17,7 +17,11 @@ impl CharsetSpec {
     pub fn from_parts(charset: &str, length: &str) -> io::Result<Self> {
         let charset = parse_charset(charset)?;
         let (min_length, max_length) = parse_length(length)?;
-        Ok(Self { charset, min_length, max_length })
+        Ok(Self {
+            charset,
+            min_length,
+            max_length,
+        })
     }
 
     /// Parse the compact configuration format:
@@ -26,43 +30,69 @@ impl CharsetSpec {
         let mut charset = None;
         let mut length = None;
         for field in text.split(';') {
-            let (key, value) = field.split_once('=')
+            let (key, value) = field
+                .split_once('=')
                 .ok_or_else(|| invalid("expected key = value separated by ';'"))?;
             match key.trim() {
                 "charset" if charset.is_none() => charset = Some(value.trim().to_owned()),
                 "length" if length.is_none() => length = Some(value.trim().to_owned()),
                 "charset" | "length" => return Err(invalid("duplicate configuration key")),
-                _ => return Err(invalid("unknown configuration key (expected charset or length)")),
+                _ => {
+                    return Err(invalid(
+                        "unknown configuration key (expected charset or length)",
+                    ));
+                }
             }
         }
         let charset = parse_charset(&charset.ok_or_else(|| invalid("missing charset"))?)?;
-        let (min_length, max_length) = parse_length(&length.ok_or_else(|| invalid("missing length"))?)?;
-        Ok(Self { charset, min_length, max_length })
+        let (min_length, max_length) =
+            parse_length(&length.ok_or_else(|| invalid("missing length"))?)?;
+        Ok(Self {
+            charset,
+            min_length,
+            max_length,
+        })
     }
 }
 
 /// Parse a bracketed, comma-separated set of ASCII characters and ranges.
 fn parse_charset(input: &str) -> io::Result<Vec<u8>> {
-    let inner = input.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+    let inner = input
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
         .ok_or_else(|| invalid("charset must be enclosed in '[' and ']'"))?;
     let mut result = Vec::new();
     for item in inner.split(',') {
         let item = item.trim();
-        if item.is_empty() { return Err(invalid("empty charset item")); }
+        if item.is_empty() {
+            return Err(invalid("empty charset item"));
+        }
         let bytes = item.as_bytes();
-        if !item.is_ascii() { return Err(invalid("charset must contain ASCII characters only")); }
+        if !item.is_ascii() {
+            return Err(invalid("charset must contain ASCII characters only"));
+        }
         if bytes.len() == 3 && bytes[1] == b'-' {
-            if bytes[0] > bytes[2] { return Err(invalid("descending charset range")); }
+            if bytes[0] > bytes[2] {
+                return Err(invalid("descending charset range"));
+            }
             for byte in bytes[0]..=bytes[2] {
-                if !result.contains(&byte) { result.push(byte); }
+                if !result.contains(&byte) {
+                    result.push(byte);
+                }
             }
         } else if bytes.len() == 1 {
-            if !result.contains(&bytes[0]) { result.push(bytes[0]); }
+            if !result.contains(&bytes[0]) {
+                result.push(bytes[0]);
+            }
         } else {
-            return Err(invalid("use single characters or ranges such as a-z and 0-9"));
+            return Err(invalid(
+                "use single characters or ranges such as a-z and 0-9",
+            ));
         }
     }
-    if result.is_empty() { return Err(invalid("charset cannot be empty")); }
+    if result.is_empty() {
+        return Err(invalid("charset cannot be empty"));
+    }
     if result.iter().any(|b| !(0x20..=0x7e).contains(b)) {
         return Err(invalid("charset characters must be printable ASCII"));
     }
@@ -73,16 +103,24 @@ fn parse_charset(input: &str) -> io::Result<Vec<u8>> {
 fn parse_length(input: &str) -> io::Result<(usize, usize)> {
     let (min, max) = match input.split_once('-') {
         Some((min, max)) => (parse_length_number(min)?, parse_length_number(max)?),
-        None => { let value = parse_length_number(input)?; (value, value) }
+        None => {
+            let value = parse_length_number(input)?;
+            (value, value)
+        }
     };
     if min < 8 || max > 63 || min > max {
-        return Err(invalid("length must be between 8 and 63, with minimum <= maximum"));
+        return Err(invalid(
+            "length must be between 8 and 63, with minimum <= maximum",
+        ));
     }
     Ok((min, max))
 }
 
 fn parse_length_number(value: &str) -> io::Result<usize> {
-    value.trim().parse::<usize>().map_err(|_| invalid("length must be an integer or MIN-MAX"))
+    value
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| invalid("length must be an integer or MIN-MAX"))
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -136,15 +174,23 @@ impl CharsetSource {
 
 impl CandidateSource for CharsetSource {
     fn next(&mut self) -> Result<Option<Vec<u8>>, io::Error> {
-        if self.done || self.emitted >= self.max_candidates { return Ok(None); }
-        let candidate = self.counters.iter().map(|index| self.charset[*index]).collect();
+        if self.done || self.emitted >= self.max_candidates {
+            return Ok(None);
+        }
+        let candidate = self
+            .counters
+            .iter()
+            .map(|index| self.charset[*index])
+            .collect();
         self.emitted += 1;
 
         let mut position = self.counters.len();
         while position > 0 {
             position -= 1;
             self.counters[position] += 1;
-            if self.counters[position] < self.charset.len() { return Ok(Some(candidate)); }
+            if self.counters[position] < self.charset.len() {
+                return Ok(Some(candidate));
+            }
             self.counters[position] = 0;
         }
         self.advance_length();
@@ -190,7 +236,8 @@ mod tests {
 
     #[test]
     fn parses_compact_configuration_line() {
-        let spec = CharsetSpec::parse_config("charset = [a-z,0-9,@,#]; length = 8-12").unwrap();
+        let spec =
+            CharsetSpec::parse_config("charset = [a-z,0-9,@,#]; length = 8-12").unwrap();
         assert_eq!((spec.min_length, spec.max_length), (8, 12));
     }
 
@@ -203,7 +250,11 @@ mod tests {
 
     #[test]
     fn source_streams_lengths_in_order_and_resets() {
-        let spec = CharsetSpec { charset: vec![b'a'], min_length: 8, max_length: 9 };
+        let spec = CharsetSpec {
+            charset: vec![b'a'],
+            min_length: 8,
+            max_length: 9,
+        };
         let mut source = CharsetSource::new(spec, 3).unwrap();
         assert_eq!(source.next().unwrap().unwrap(), b"aaaaaaaa".to_vec());
         assert_eq!(source.next().unwrap().unwrap(), b"aaaaaaaaa".to_vec());
