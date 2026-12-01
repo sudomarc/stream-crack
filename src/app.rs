@@ -15,8 +15,7 @@ use crate::config::Config;
 use crate::domain::classify_link_type;
 use crate::domain::{CaptureFormat, CaptureSummary, FrameMetadata};
 use crate::engine::{
-    BatchedCandidateSource, CrackOutcome, MaskSource, Pipeline, PipelineConfig, PipelineOutcome,
-    WordlistSource,
+    BatchedCandidateSource, MaskSource, Pipeline, PipelineConfig, PipelineOutcome, WordlistSource,
 };
 use crate::error::{Error, Result};
 use crate::tui;
@@ -39,17 +38,35 @@ pub fn run(cli: Cli) -> ExitCode {
     if want_crack {
         return match run_crack(&config, wordlist, mask, charset, length, mask_file) {
             Ok(outcome) => match outcome {
-                CrackOutcome::Found { password, tested } => {
+                PipelineOutcome::Found { password, tested, .. } => {
                     let text = String::from_utf8_lossy(&password);
-                    println!("WPA2 PSK found after {tested} candidates: {text}");
+                    println!("RESULT: PASSWORD FOUND after {tested} candidates: {text}");
                     ExitCode::SUCCESS
                 }
-                CrackOutcome::NotFound { tested } => {
-                    eprintln!("WPA2 PSK not found after {tested} candidates");
+                PipelineOutcome::NotFound {
+                    tested,
+                    handshakes_tested,
+                } => {
+                    println!(
+                        "RESULT: NOT FOUND — exhausted {tested} candidates across {handshakes_tested} handshake(s)"
+                    );
                     ExitCode::FAILURE
                 }
-                CrackOutcome::Aborted { tested } => {
-                    eprintln!("WPA2 PSK search aborted after {tested} candidates");
+                PipelineOutcome::LimitReached {
+                    tested,
+                    handshakes_tested,
+                } => {
+                    println!(
+                        "RESULT: INCOMPLETE — candidate limit reached after {tested} tests across {handshakes_tested} handshake(s); candidates remain"
+                    );
+                    ExitCode::FAILURE
+                }
+                PipelineOutcome::NoHandshake => {
+                    println!("RESULT: NO USABLE HANDSHAKE — no candidates were tested");
+                    ExitCode::FAILURE
+                }
+                PipelineOutcome::Aborted { tested } => {
+                    println!("RESULT: ABORTED after {tested} candidates");
                     ExitCode::FAILURE
                 }
             },
@@ -191,7 +208,7 @@ fn run_crack(
     charset: Option<String>,
     length: Option<String>,
     mask_file: Option<std::path::PathBuf>,
-) -> Result<CrackOutcome> {
+) -> Result<PipelineOutcome> {
     let metadata = std::fs::metadata(&config.input)?;
     if metadata.len() > config.limits.max_file_size {
         return Err(Error::LimitExceeded {
@@ -215,12 +232,12 @@ fn run_crack(
             }
             (None, None, Some(charset), Some(length), None) => {
                 let spec = CharsetSpec::from_parts(&charset, &length)?;
-                Box::new(CharsetSource::new(spec, 10_000_000)?)
+                Box::new(CharsetSource::new(spec, u64::MAX)?)
             }
             (None, None, None, None, Some(path)) => {
                 let contents = std::fs::read_to_string(path)?;
                 let spec = CharsetSpec::parse_config(&contents)?;
-                Box::new(CharsetSource::new(spec, 10_000_000)?)
+                Box::new(CharsetSource::new(spec, u64::MAX)?)
             }
             _ => {
                 return Err(Error::Configuration {
@@ -247,16 +264,13 @@ fn run_crack(
         if progress.candidates_tested - last_reported >= 10_000 {
             last_reported = progress.candidates_tested;
             eprint!("\rcandidates tested: {}", progress.candidates_tested);
+            let _ = std::io::stderr().flush();
         }
         true
     })?;
-    eprintln!();
-
-    match outcome {
-        PipelineOutcome::Found {
-            password, tested, ..
-        } => Ok(CrackOutcome::Found { password, tested }),
-        PipelineOutcome::NotFound { tested, .. } => Ok(CrackOutcome::NotFound { tested }),
-        PipelineOutcome::Aborted { tested } => Ok(CrackOutcome::Aborted { tested }),
+    if last_reported > 0 {
+        eprintln!();
     }
+
+    Ok(outcome)
 }
