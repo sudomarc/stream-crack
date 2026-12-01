@@ -143,6 +143,14 @@ impl<R: Read + Seek> CaptureReader<R> {
         Ok(record)
     }
 
+    /// Move parsing diagnostics out without duplicating their message buffers.
+    pub(crate) fn take_diagnostics(&mut self) -> Vec<crate::domain::Diagnostic> {
+        match &mut self.stream {
+            Stream::Pcap(stream) => std::mem::take(&mut stream.diagnostics),
+            Stream::Pcapng(stream) => std::mem::take(&mut stream.diagnostics),
+        }
+    }
+
     /// Warnings emitted while parsing; only bounded metadata is retained.
     pub fn diagnostics(&self) -> &[crate::domain::Diagnostic] {
         match &self.stream {
