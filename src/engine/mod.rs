@@ -907,11 +907,25 @@ mod tests {
 
     #[test]
     fn remaining_candidate_check_ignores_invalid_psks() {
-        let mut invalid = MaskSource::new("?d", 10).unwrap();
+        let dir = std::env::temp_dir();
+        let invalid_path = dir.join(format!("invalid-candidates-{}.txt", std::process::id()));
+        {
+            let mut file = File::create(&invalid_path).unwrap();
+            writeln!(file, "short").unwrap();
+        }
+        let mut invalid = WordlistSource::open(invalid_path.clone()).unwrap();
         assert!(!has_remaining_candidate(&mut invalid).unwrap());
+        let _ = std::fs::remove_file(&invalid_path);
 
-        let mut valid = MaskSource::new("?l?l?l?l?l?l?l?l", 1).unwrap();
-        assert!(has_remaining_candidate(&mut valid).unwrap());
+        let mixed_path = dir.join(format!("mixed-candidates-{}.txt", std::process::id()));
+        {
+            let mut file = File::create(&mixed_path).unwrap();
+            writeln!(file, "short").unwrap();
+            writeln!(file, "validpass").unwrap();
+        }
+        let mut mixed = WordlistSource::open(mixed_path.clone()).unwrap();
+        assert!(has_remaining_candidate(&mut mixed).unwrap());
+        let _ = std::fs::remove_file(&mixed_path);
     }
 
     #[test]
