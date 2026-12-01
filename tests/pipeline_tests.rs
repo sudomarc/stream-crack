@@ -116,6 +116,8 @@ fn pipeline_scans_entire_capture_and_rewinds_sources_per_handshake() {
         max_candidates: 100,
         batch_size: 2,
         max_handshakes: 8,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
     });
 
@@ -142,6 +144,30 @@ fn pipeline_scans_entire_capture_and_rewinds_sources_per_handshake() {
 }
 
 #[test]
+fn pipeline_rejects_a_memory_budget_too_small_for_one_bounded_stage() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+    let wordlist_path = write_fixture("txt", b"wrongpass\n");
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+
+    let pipeline = Pipeline::new(PipelineConfig {
+        max_candidates: 100,
+        batch_size: 256,
+        max_handshakes: 8,
+        max_memory_bytes: 1024,
+        max_packet_size: 64 * 1024,
+        extractor_config: ExtractorConfig::default(),
+    });
+    let result = pipeline.run(&mut source, &mut reader, |_: Progress| true);
+    assert!(result.is_err(), "a byte budget smaller than one packet must be rejected");
+
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(wordlist_path);
+}
+
+#[test]
 fn pipeline_streaming_memory_bounded() {
     let capture = handshake_capture(105);
     let path = write_fixture("pcap", &capture);
@@ -153,6 +179,8 @@ fn pipeline_streaming_memory_bounded() {
         max_candidates: 1000,
         batch_size: 256,
         max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig {
             max_concurrent_pairs: 10,
             max_candidates_per_pair: 2,
@@ -198,6 +226,8 @@ fn pipeline_batching_respects_batch_size() {
         max_candidates: 1000,
         batch_size: 2, // Small batch size for testing
         max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
     };
     let pipeline = Pipeline::new(config);
@@ -254,6 +284,8 @@ fn pipeline_enforces_candidate_cap() {
         max_candidates: 3, // Cap at 3
         batch_size: 256,
         max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
     };
     let pipeline = Pipeline::new(config);
@@ -291,6 +323,8 @@ fn pipeline_cancellation_via_progress() {
         max_candidates: 1000,
         batch_size: 2,
         max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
     };
     let pipeline = Pipeline::new(config);
@@ -332,6 +366,8 @@ fn pipeline_progress_reporting() {
         max_candidates: 100,
         batch_size: 10,
         max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
     };
     let pipeline = Pipeline::new(config);
@@ -453,6 +489,8 @@ fn extractor_pair_limit_enforced_in_pipeline() {
         max_candidates: 100,
         batch_size: 10,
         max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig {
             max_concurrent_pairs: 1, // Very small limit
             max_candidates_per_pair: 2,
@@ -612,6 +650,8 @@ fn pipeline_pcapng_format() {
         max_candidates: 10,
         batch_size: 5,
         max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
     };
     let pipeline = Pipeline::new(config);

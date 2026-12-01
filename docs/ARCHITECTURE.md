@@ -51,11 +51,20 @@ tracked MAC pairs, SSID entries, and retained EAPOL messages per pair. It classi
 pairwise M1 and M2 messages using the Key Information ACK and MIC bits, rather than
 assuming that the first two EAPOL-Key frames form a usable exchange.
 
-Completed handshakes are retained only up to `PipelineConfig.max_handshakes`.
-Exceeding that limit returns an explicit resource-limit error. Candidate batches
-are processed sequentially; there is no worker queue or concurrency, so the former
-`max_in_flight_batches` setting was removed instead of implying backpressure that
-does not exist.
+Completed handshakes are retained only up to
+`PipelineConfig.max_handshakes`, further reduced by the configured
+`max_memory_bytes` budget. The pipeline reserves separate portions of that budget
+for extractor state and completed handshakes, and derives the maximum number of
+tracked pairs and retained handshakes from `max_packet_size` and the candidate
+batch size. Exceeding the configured explicit handshake cap returns a resource
+limit error. Candidate batches are processed sequentially; there is no worker
+queue or concurrency, so the former `max_in_flight_batches` setting was removed
+instead of implying backpressure that does not exist.
+
+The memory figure reported during progress is a conservative retained-buffer
+estimate based on allocated capacities and structural limits. It is not a
+measurement of process RSS and does not promise that allocator/runtime overhead
+can never push total process memory above the configured byte budget.
 
 A rewindable wordlist or mask source restarts from its beginning for each handshake.
 Stdin is intentionally non-rewindable and returns an explicit error if the capture

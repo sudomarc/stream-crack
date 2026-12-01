@@ -245,6 +245,10 @@ pub struct PipelineConfig {
     pub batch_size: usize,
     /// Maximum number of completed handshakes retained while the capture is scanned.
     pub max_handshakes: usize,
+    /// Hard byte budget used to derive extractor, handshake, and batch limits.
+    pub max_memory_bytes: usize,
+    /// Maximum packet payload size enforced by the capture reader.
+    pub max_packet_size: usize,
     /// Extractor configuration for handshake discovery.
     pub extractor_config: ExtractorConfig,
 }
@@ -255,6 +259,8 @@ impl Default for PipelineConfig {
             max_candidates: 10_000_000,
             batch_size: 256,
             max_handshakes: 64,
+            max_memory_bytes: 256 * 1024 * 1024,
+            max_packet_size: 64 * 1024,
             extractor_config: ExtractorConfig::default(),
         }
     }
@@ -314,7 +320,70 @@ impl Pipeline {
                 message: "pipeline max_handshakes must be between 1 and 512".to_string(),
             });
         }
-        let mut extractor = StreamingExtractor::new(self.config.extractor_config.clone());
+        if self.config.max_memory_bytes == 0 || self.config.max_packet_size == 0 {
+            return Err(Error::Configuration {
+                message: "pipeline memory and packet budgets must be non-zero".to_string(),
+            });
+        }
+
+        // Derive conservative structural limits from the caller's actual byte
+        // budget. A packet may be retained once per tracked EAPOL candidate and
+        // once per completed handshake, so reserve separate portions.
+        let batch_bytes = self
+            .config
+            .batch_size
+            .saturating_mul(size_of::<Vec<u8>>() + MAX_PASSWORD_LEN);
+        let fixed_bytes = self
+            .config
+            .max_packet_size
+            .saturating_add(batch_bytes)
+            .saturating_add(16 * 1024);
+        let available_bytes = self
+            .config
+            .max_memory_bytes
+            .checked_sub(fixed_bytes)
+            .ok_or_else(|| Error::Configuration {
+                message: "memory budget is too small for one packet and candidate batch"
+                    .to_string(),
+            })?;
+
+        let mut extractor_config = self.config.extractor_config.clone();
+        extractor_config.max_concurrent_pairs =
+            extractor_config.max_concurrent_pairs.clamp(1, 512);
+        extractor_config.max_candidates_per_pair =
+            extractor_config.max_candidates_per_pair.clamp(4, 8);
+
+        let per_pair_bytes = size_of::<([u8; 6], [u8; 6])>()
+            .saturating_add(size_of::<crate::capture::EapolCandidate>())
+            .saturating_add(
+                size_of::<crate::capture::EapolCandidate>() + self.config.max_packet_size,
+            )
+            .saturating_mul(extractor_config.max_candidates_per_pair)
+            .saturating_add(size_of::<usize>() * 16)
+            .saturating_mul(2);
+        let per_handshake_bytes = size_of::<Handshake>()
+            .saturating_add(self.config.max_packet_size)
+            .saturating_add(128)
+            .saturating_mul(2);
+
+        let extractor_budget = available_bytes / 2;
+        let handshake_budget = available_bytes - extractor_budget;
+        let pair_limit_from_budget = extractor_budget / per_pair_bytes.max(1);
+        let handshake_limit_from_budget = handshake_budget / per_handshake_bytes.max(1);
+        if pair_limit_from_budget == 0 || handshake_limit_from_budget == 0 {
+            return Err(Error::Configuration {
+                message: "memory budget cannot retain one bounded handshake and extractor entry"
+                    .to_string(),
+            });
+        }
+        extractor_config.max_concurrent_pairs =
+            extractor_config.max_concurrent_pairs.min(pair_limit_from_budget);
+        let max_handshakes = self
+            .config
+            .max_handshakes
+            .min(handshake_limit_from_budget);
+
+        let mut extractor = StreamingExtractor::new(extractor_config);
         let mut handshakes: Vec<Handshake> = Vec::new();
 
         // Consume the complete capture. Retained handshakes have an explicit
@@ -323,11 +392,11 @@ impl Pipeline {
         while let Some(record) = reader.next_packet().map_err(Error::from)? {
             let mut discovered = extractor.feed(record).map_err(Error::from)?;
             for handshake in discovered.drain(..) {
-                if handshakes.len() >= self.config.max_handshakes {
+                if handshakes.len() >= max_handshakes {
                     return Err(Error::LimitExceeded {
                         message: format!(
                             "capture contains more than {} complete handshakes",
-                            self.config.max_handshakes
+                            max_handshakes
                         ),
                     });
                 }
@@ -341,7 +410,7 @@ impl Pipeline {
                 return Err(Error::LimitExceeded {
                     message: format!(
                         "capture contains more than {} complete handshakes",
-                        self.config.max_handshakes
+                        max_handshakes
                     ),
                 });
             }
@@ -819,6 +888,18 @@ mod tests {
     }
 
     const MIC_LEN: usize = 16;
+
+    #[test]
+    fn candidate_line_reader_discards_megabyte_lines_before_returning_next_value() {
+        let oversized = "x".repeat(1024 * 1024);
+        let input = format!("{oversized}\nvalidpass\n");
+        let mut reader = io::BufReader::new(input.as_bytes());
+        assert_eq!(
+            read_candidate_line(&mut reader).unwrap(),
+            Some(b"validpass".to_vec())
+        );
+        assert_eq!(read_candidate_line(&mut reader).unwrap(), None);
+    }
 
     #[test]
     fn wordlist_source_skips_blanks_and_too_long_lines() {
