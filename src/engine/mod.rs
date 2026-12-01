@@ -141,7 +141,11 @@ where
     thread::scope(|scope| {
         for _ in 0..workers {
             let sender = sender.clone();
-            scope.spawn(|| {
+            let next = &next;
+            let cancelled = &cancelled;
+            let handshake = handshake;
+            let candidates = candidates;
+            scope.spawn(move || {
                 loop {
                     if cancelled.load(Ordering::Acquire) {
                         break;
@@ -228,11 +232,11 @@ impl CrackEngine {
         Self { config }
     }
 
-    /// Test candidates from `source` against `handshake` until a match,
+    /// Test candidates from `source` against `handshake` in bounded parallel batches until a match,
     /// source exhaustion, the candidate cap, or `progress` returns false.
     ///
-    /// `progress` receives the count of candidates tested so far; return
-    /// `true` to continue, `false` to abort.
+    /// `progress` receives completed verification counts; return `true` to
+    /// continue, `false` to stop scheduling and drain in-flight verifications.
     pub fn run<S, F>(
         &self,
         handshake: &Handshake,
@@ -482,8 +486,8 @@ impl Pipeline {
     ///
     /// `source` provides password candidates in batches.
     /// `reader` provides packet records from the capture file.
-    /// `progress` receives an initial snapshot and snapshots before and after
-    /// candidate verification; return `false` to abort promptly.
+    /// `progress` receives an initial snapshot, chunk-boundary snapshots, and
+    /// updates after completed verifications. Cancellation drains in-flight work.
     pub fn run<R, S, F>(
         &self,
         source: &mut S,
