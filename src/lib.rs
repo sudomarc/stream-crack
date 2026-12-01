@@ -9,13 +9,13 @@
 
 pub mod app;
 pub mod capture;
+#[path = "engine/charset.rs"]
+pub mod charset;
 pub mod cli;
 pub mod config;
 pub mod crypto;
 pub mod domain;
 pub mod engine;
-#[path = "engine/charset.rs"]
-pub mod charset;
 pub mod error;
 pub mod tui;
 
@@ -25,9 +25,9 @@ pub use capture::PacketRecord;
 pub use capture::extract_beacon_bssid_ssid;
 pub use capture::extract_from_packet;
 pub use capture::extract_handshakes;
+pub use charset::{CharsetSource, CharsetSpec};
 pub use cli::Cli;
 pub use config::{Config, Limits};
-pub use charset::{CharsetSource, CharsetSpec};
 
 #[cfg(feature = "fuzz")]
 pub use capture::{parse_80211_data, radiotap_header_len};
