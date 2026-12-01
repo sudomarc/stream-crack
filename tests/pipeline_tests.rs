@@ -409,6 +409,52 @@ fn pipeline_cancellation_via_progress() {
 }
 
 #[test]
+fn pipeline_parallel_cancellation_counts_in_flight_verifications() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let pipeline = Pipeline::new(PipelineConfig {
+        max_candidates: 16,
+        batch_size: 16,
+        worker_count: 2,
+        max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
+        extractor_config: ExtractorConfig::default(),
+    });
+
+    let wordlist_path = env::temp_dir().join(format!(
+        "pipeline-parallel-cancel-{}.txt",
+        std::process::id()
+    ));
+    {
+        let mut file = File::create(&wordlist_path).unwrap();
+        for index in 0..16 {
+            writeln!(file, "parallel-password-{index:02}").unwrap();
+        }
+    }
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |progress: Progress| {
+            progress.candidates_tested < 1
+        })
+        .unwrap();
+
+    match outcome {
+        PipelineOutcome::Aborted { tested } => {
+            assert!((1..=16).contains(&tested));
+        }
+        other => panic!("expected Aborted after in-flight work drained, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_file(&wordlist_path);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn pipeline_cancellation_before_first_candidate() {
     let capture = handshake_capture(105);
     let path = write_fixture("pcap", &capture);
