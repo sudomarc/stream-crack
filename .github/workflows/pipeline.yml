@@ -1,0 +1,423 @@
+name: StreamCrack pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: streamcrack-\${{ github.ref }}
+  cancel-in-progress: \${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Validate and test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Validate shell scripts
+        run: bash -n scripts/*.sh
+
+      - name: Install APT repository tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils dpkg-dev gnupg
+
+      - name: Test signed APT repository generation and APT parsing
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_key_home="$(mktemp -d "\${RUNNER_TEMP}/streamcrack-test-gnupg.XXXXXX")"
+          chmod 0700 "\${test_key_home}"
+          export GNUPGHOME="\${test_key_home}"
+          gpg --batch --pinentry-mode loopback --passphrase '' \
+            --quick-generate-key "StreamCrack CI Test <ci@streamcrack.example.org>" rsa2048 sign 1d
+          test_fingerprint="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+          export STREAMCRACK_GPG_PRIVATE_KEY="$(gpg --batch --armor --export-secret-keys "\${test_fingerprint}")"
+          export STREAMCRACK_GPG_FINGERPRINT="\${test_fingerprint}"
+          export STREAMCRACK_GPG_PASSPHRASE=""
+          export STREAMCRACK_APT_DIST=stable
+          export STREAMCRACK_APT_COMPONENT=main
+          export STREAMCRACK_APT_ARCH=amd64
+          bash scripts/update-apt-repo.sh
+
+          gpg --batch --export "\${test_fingerprint}" > "\${RUNNER_TEMP}/streamcrack-test.gpg"
+          chmod 0644 "\${RUNNER_TEMP}/streamcrack-test.gpg"
+          printf 'deb [arch=amd64 signed-by=%s] file:%s/docs/apt/ stable main\n' \
+            "\${RUNNER_TEMP}/streamcrack-test.gpg" "\${GITHUB_WORKSPACE}" \
+            > "\${RUNNER_TEMP}/streamcrack-test.list"
+          mkdir -p "\${RUNNER_TEMP}/apt-lists/partial"
+          sudo apt-get \
+            -o Dir::Etc::sourcelist="\${RUNNER_TEMP}/streamcrack-test.list" \
+            -o Dir::Etc::sourceparts=- \
+            -o Dir::State::lists="\${RUNNER_TEMP}/apt-lists" \
+            -o APT::Get::List-Cleanup=0 update
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Test
+        run: cargo test --all-targets
+
+      - name: Release build
+        run: cargo build --release --locked
+
+  version:
+    name: Calculate and tag the next version
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: checks
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      release: \${{ steps.bump.outputs.release }}
+      version: \${{ steps.bump.outputs.version }}
+      tag: \${{ steps.bump.outputs.tag }}
+      deb_file: \${{ steps.bump.outputs.deb_file }}
+    steps:
+      - name: Checkout full history and tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Determine SemVer increment, update Cargo, and push tag
+        id: bump
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          latest_tag="$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n 1)"
+          if [[ -z "\${latest_tag}" ]]; then
+            echo "::error::No stable vMAJOR.MINOR.PATCH tag exists; create the initial release tag first."
+            exit 1
+          fi
+
+          tag_version="\${latest_tag#v}"
+          current_version="$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ "\${current_version}" != "\${tag_version}" ]]; then
+            echo "::error::Cargo.toml version \${current_version} does not match latest tag \${latest_tag}."
+            exit 1
+          fi
+          if [[ ! "\${current_version}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Version \${current_version} is not stable MAJOR.MINOR.PATCH SemVer."
+            exit 1
+          fi
+
+          git log "\${latest_tag}..HEAD" --format=%B > "\${RUNNER_TEMP}/streamcrack-commit-messages.txt"
+          bump="none"
+
+          if grep -Eq '^[[:alnum:]][[:alnum:]._-]*(\([^)]+\))?!:' "\${RUNNER_TEMP}/streamcrack-commit-messages.txt" \
+              || grep -Eq '(^|[[:space:]])BREAKING CHANGE:' "\${RUNNER_TEMP}/streamcrack-commit-messages.txt"; then
+            bump="major"
+          elif grep -Eq '^feat(\([^)]+\))?:' "\${RUNNER_TEMP}/streamcrack-commit-messages.txt"; then
+            bump="minor"
+          elif grep -Eq '^(fix|perf|revert)(\([^)]+\))?:' "\${RUNNER_TEMP}/streamcrack-commit-messages.txt"; then
+            bump="patch"
+          elif git diff --name-only "\${latest_tag}..HEAD" \
+              | grep -Eq '^(src/|tests/|fuzz/|Cargo\.toml$|Cargo\.lock$|build\.rs$)'; then
+            bump="patch"
+          fi
+
+          if [[ "\${bump}" == "none" ]]; then
+            echo "No release-worthy source change since \${latest_tag}; version remains \${current_version}."
+            {
+              echo "release=false"
+              echo "version=\${current_version}"
+              echo "tag=\${latest_tag}"
+              echo "deb_file="
+            } >> "\${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          IFS='.' read -r major minor patch <<< "\${current_version}"
+          case "\${bump}" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+          esac
+          next_version="\${major}.\${minor}.\${patch}"
+          next_tag="v\${next_version}"
+          deb_file="streamcrack_\${next_version}-1_amd64.deb"
+
+          python3 - "\${next_version}" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          version = sys.argv[1]
+          manifest = Path("Cargo.toml")
+          manifest_text = manifest.read_text()
+          package_pattern = r'(?ms)(^\[package\]\s*\n.*?^\s*version\s*=\s*")[^"]+(")'
+          manifest_text, manifest_count = re.subn(
+              package_pattern, rf'\g<1>{version}\2', manifest_text, count=1
+          )
+          if manifest_count != 1:
+              raise SystemExit("Could not update the [package] version in Cargo.toml.")
+          manifest.write_text(manifest_text)
+
+          lockfile = Path("Cargo.lock")
+          lock_text = lockfile.read_text()
+          package_pattern = r'(?ms)(^\[\[package\]\]\nname = "streamcrack"\nversion = ")[^"]+(")'
+          lock_text, lock_count = re.subn(
+              package_pattern, rf'\g<1>{version}\2', lock_text, count=1
+          )
+          if lock_count != 1:
+              raise SystemExit("Could not update the streamcrack package entry in Cargo.lock.")
+          lockfile.write_text(lock_text)
+          PY
+
+          cargo metadata --locked --no-deps --format-version 1 > /dev/null
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock
+          git commit -m "chore(release): \${next_tag} [skip ci]"
+          git tag -a "\${next_tag}" -m "StreamCrack \${next_tag}"
+          git push origin HEAD:main "\${next_tag}"
+
+          {
+            echo "release=true"
+            echo "version=\${next_version}"
+            echo "tag=\${next_tag}"
+            echo "deb_file=\${deb_file}"
+          } >> "\${GITHUB_OUTPUT}"
+
+  release:
+    name: Build and publish GitHub release
+    if: needs.version.outputs.release == 'true'
+    needs: [checks, version]
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Install Ubuntu 22.04 build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git pkg-config dpkg-dev apt-utils gnupg
+
+      - name: Checkout tagged source
+        uses: actions/checkout@v4
+        with:
+          ref: \${{ needs.version.outputs.tag }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary and Debian package
+        id: package
+        env:
+          VERSION: \${{ needs.version.outputs.version }}
+          DEB_FILE: \${{ needs.version.outputs.deb_file }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          cargo_version="$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n 1)"
+          test "\${cargo_version}" = "\${VERSION}"
+
+          rm -rf pkg/build
+          mkdir -p pkg/build/DEBIAN pkg/build/usr/bin pkg/build/usr/share/doc/streamcrack
+          install -m 0755 target/release/streamcrack pkg/build/usr/bin/streamcrack
+          install -m 0644 README.md pkg/build/usr/share/doc/streamcrack/README.md
+          install -m 0644 LICENSE pkg/build/usr/share/doc/streamcrack/LICENSE
+
+          cat > pkg/build/DEBIAN/control <<EOF
+          Package: streamcrack
+          Version: \${VERSION}-1
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: StreamCrack Team <release@streamcrack.example.org>
+          Installed-Size: 1800
+          Depends: libc6 (>= 2.35)
+          Description: WPA2 Wi-Fi password auditing and recovery tool
+           StreamCrack inspects local PCAP/PCAPNG captures, extracts compatible WPA2
+           EAPOL-Key handshake data, and verifies PSK candidates offline by wordlist
+           or mask. It does not perform live capture, packet injection, or deauthentication.
+          Homepage: https://sudomarc.github.io/stream-crack/
+          EOF
+
+          dpkg-deb --build --root-owner-group pkg/build "\${DEB_FILE}"
+          dpkg-deb --info "\${DEB_FILE}"
+          sha256sum "\${DEB_FILE}"
+          echo "deb_file=\${DEB_FILE}" >> "\${GITHUB_OUTPUT}"
+
+      - name: Upload Debian package for APT publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: streamcrack-deb
+          path: \${{ needs.version.outputs.deb_file }}
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: \${{ needs.version.outputs.tag }}
+          name: StreamCrack \${{ needs.version.outputs.tag }}
+          body: |
+            StreamCrack \${{ needs.version.outputs.tag }}
+
+            WPA2 Wi-Fi auditing and recovery from local captures. Offline processing only.
+
+            APT installation (Debian/Ubuntu amd64):
+            sudo install -d -m 0755 /etc/apt/keyrings
+            curl -fsSL https://sudomarc.github.io/stream-crack/apt/streamcrack.asc | gpg --dearmor | sudo tee /etc/apt/keyrings/streamcrack.gpg >/dev/null
+            sudo chmod 0644 /etc/apt/keyrings/streamcrack.gpg
+            echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/streamcrack.gpg] https://sudomarc.github.io/stream-crack/apt/ stable main" | sudo tee /etc/apt/sources.list.d/streamcrack.list >/dev/null
+            sudo apt update
+            sudo apt install streamcrack
+
+            Direct .deb:
+            sudo apt install ./\${{ needs.version.outputs.deb_file }}
+
+            The Debian package is built on Ubuntu 22.04 to target glibc 2.35 or newer.
+          files: \${{ needs.version.outputs.deb_file }}
+          draft: false
+          prerelease: false
+
+  apt_publish:
+    name: Refresh signed APT repository
+    needs: [checks, version, release]
+    if: >-
+      \${{
+        always() &&
+        needs.checks.result == 'success' &&
+        (
+          github.event_name == 'workflow_dispatch' ||
+          (
+            github.event_name == 'push' &&
+            needs.version.outputs.release == 'true' &&
+            needs.release.result == 'success'
+          )
+        )
+      }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout latest main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check APT signing configuration
+        id: signing
+        env:
+          STREAMCRACK_GPG_PRIVATE_KEY: \${{ secrets.STREAMCRACK_GPG_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          if [[ -n "\${STREAMCRACK_GPG_PRIVATE_KEY}" ]]; then
+            echo "enabled=true" >> "\${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "\${GITHUB_OUTPUT}"
+            echo "::warning::STREAMCRACK_GPG_PRIVATE_KEY is missing; skipping signed APT publication."
+          fi
+
+      - name: Download release package
+        if: needs.version.outputs.release == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: streamcrack-deb
+          path: \${{ runner.temp }}/streamcrack-release
+
+      - name: Install APT tooling
+        if: steps.signing.outputs.enabled == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils dpkg-dev gnupg
+
+      - name: Regenerate and verify signed APT repository
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          STREAMCRACK_GPG_PRIVATE_KEY: \${{ secrets.STREAMCRACK_GPG_PRIVATE_KEY }}
+          STREAMCRACK_GPG_PASSPHRASE: \${{ secrets.STREAMCRACK_GPG_PASSPHRASE }}
+          STREAMCRACK_APT_DIST: stable
+          STREAMCRACK_APT_COMPONENT: main
+          STREAMCRACK_APT_ARCH: amd64
+          STREAMCRACK_GPG_FINGERPRINT: 361DDF0982AD17A93042ED2795595FE84A3EA8A5
+          RELEASE: \${{ needs.version.outputs.release }}
+          DEB_FILE: \${{ needs.version.outputs.deb_file }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git switch --create apt-publish --force origin/main
+
+          if [[ "\${RELEASE}" == "true" ]]; then
+            install -m 0644 "\${RUNNER_TEMP}/streamcrack-release/\${DEB_FILE}" \
+              "docs/apt/pool/main/s/streamcrack/\${DEB_FILE}"
+          fi
+
+          bash scripts/update-apt-repo.sh
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/apt/
+          if git diff --cached --quiet; then
+            echo "APT repository is already up to date."
+          else
+            git commit -m "chore(apt): refresh signed repository metadata [skip ci]"
+            git push origin HEAD:main
+          fi
+
+  publish_pages:
+    name: Publish GitHub Pages
+    needs: [checks, version, release, apt_publish]
+    if: >-
+      \${{
+        always() &&
+        needs.checks.result == 'success' &&
+        (
+          github.event_name == 'workflow_dispatch' ||
+          (
+            github.event_name == 'push' &&
+            github.ref == 'refs/heads/main' &&
+            needs.version.result == 'success' &&
+            (needs.release.result == 'success' || needs.release.result == 'skipped')
+          )
+        ) &&
+        (needs.apt_publish.result == 'success' || needs.apt_publish.result == 'skipped')
+      }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: streamcrack-pages
+      cancel-in-progress: false
+    steps:
+      - name: Checkout latest main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Publish docs and APT repository to gh-pages
+        run: bash scripts/deploy-pages-branch.sh
