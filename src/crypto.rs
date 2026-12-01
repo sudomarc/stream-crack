@@ -111,11 +111,6 @@ pub fn compute_mic(kck: &[u8; KCK_LEN], frame: &[u8], frame_len: usize) -> [u8; 
     mic
 }
 
-/// Test one candidate password against a captured 4-way handshake.
-///
-/// Verifies the MIC carried in handshake M2. Returns [`CrackResult::Success`]
-/// when a derived MIC matches the captured one. Malformed handshakes (MIC
-/// offset outside the captured frame) yield [`CrackResult::Failed`].
 /// Compute the MIC while treating the captured Key MIC field as zero,
 /// without allocating or cloning the complete EAPOL frame.
 fn compute_mic_with_zeroed_field(
@@ -177,6 +172,9 @@ pub(crate) fn verify_handshake_password(handshake: &Handshake, password: &[u8]) 
 }
 
 /// Test one candidate password against a captured 4-way handshake.
+///
+/// Verifies the MIC carried in handshake M2. Malformed MIC offsets are
+/// rejected before the expensive PBKDF2 derivation.
 pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> CrackResult {
     verify_handshake_password(handshake, &candidate.password)
 }
