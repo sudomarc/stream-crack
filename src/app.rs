@@ -207,22 +207,27 @@ fn run_crack(
     let file = File::open(&config.input)?;
     let mut reader = CaptureReader::new(file, &config.limits)?;
 
-    let mut source: Box<dyn BatchedCandidateSource> = match (wordlist, mask, charset, length, mask_file) {
-        (Some(path), None, None, None, None) => Box::new(WordlistSource::open(path)?),
-        (None, Some(pattern), None, None, None) => Box::new(MaskSource::new(&pattern, u64::MAX)?),
-        (None, None, Some(charset), Some(length), None) => {
-            let spec = CharsetSpec::from_parts(&charset, &length)?;
-            Box::new(CharsetSource::new(spec, 10_000_000)?)
-        }
-        (None, None, None, None, Some(path)) => {
-            let contents = std::fs::read_to_string(path)?;
-            let spec = CharsetSpec::parse_config(&contents)?;
-            Box::new(CharsetSource::new(spec, 10_000_000)?)
-        }
-        _ => return Err(Error::Configuration {
-            message: "choose exactly one candidate source".to_string(),
-        }),
-    };
+    let mut source: Box<dyn BatchedCandidateSource> =
+        match (wordlist, mask, charset, length, mask_file) {
+            (Some(path), None, None, None, None) => Box::new(WordlistSource::open(path)?),
+            (None, Some(pattern), None, None, None) => {
+                Box::new(MaskSource::new(&pattern, u64::MAX)?)
+            }
+            (None, None, Some(charset), Some(length), None) => {
+                let spec = CharsetSpec::from_parts(&charset, &length)?;
+                Box::new(CharsetSource::new(spec, 10_000_000)?)
+            }
+            (None, None, None, None, Some(path)) => {
+                let contents = std::fs::read_to_string(path)?;
+                let spec = CharsetSpec::parse_config(&contents)?;
+                Box::new(CharsetSource::new(spec, 10_000_000)?)
+            }
+            _ => {
+                return Err(Error::Configuration {
+                    message: "choose exactly one candidate source".to_string(),
+                });
+            }
+        };
 
     let pipeline = Pipeline::new(PipelineConfig {
         max_candidates: 10_000_000,
@@ -248,9 +253,9 @@ fn run_crack(
     eprintln!();
 
     match outcome {
-        PipelineOutcome::Found { password, tested, .. } => {
-            Ok(CrackOutcome::Found { password, tested })
-        }
+        PipelineOutcome::Found {
+            password, tested, ..
+        } => Ok(CrackOutcome::Found { password, tested }),
         PipelineOutcome::NotFound { tested, .. } => Ok(CrackOutcome::NotFound { tested }),
         PipelineOutcome::Aborted { tested } => Ok(CrackOutcome::Aborted { tested }),
     }
