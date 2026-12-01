@@ -106,8 +106,7 @@ impl Cli {
                     max_file_size = Some(parse_size(&s[16..])?)
                 }
                 "--max-memory" => {
-                    max_memory =
-                        Some(parse_size(&take_value(&mut args, "--max-memory")?)? as usize)
+                    max_memory = Some(parse_size(&take_value(&mut args, "--max-memory")?)? as usize)
                 }
                 s if s.starts_with("--max-memory=") => {
                     max_memory = Some(parse_size(&s[13..])? as usize)
@@ -129,9 +128,7 @@ impl Cli {
                 "-w" | "--wordlist" => {
                     wordlist = Some(PathBuf::from(take_value(&mut args, "--wordlist")?))
                 }
-                s if s.starts_with("--wordlist=") => {
-                    wordlist = Some(PathBuf::from(&s[11..]))
-                }
+                s if s.starts_with("--wordlist=") => wordlist = Some(PathBuf::from(&s[11..])),
                 "-m" | "--mask" => mask = Some(take_value(&mut args, "--mask")?),
                 s if s.starts_with("--mask=") => mask = Some(s[7..].to_string()),
                 "--charset" => charset = Some(take_value(&mut args, "--charset")?),
@@ -141,9 +138,7 @@ impl Cli {
                 "--mask-file" => {
                     mask_file = Some(PathBuf::from(take_value(&mut args, "--mask-file")?))
                 }
-                s if s.starts_with("--mask-file=") => {
-                    mask_file = Some(PathBuf::from(&s[12..]))
-                }
+                s if s.starts_with("--mask-file=") => mask_file = Some(PathBuf::from(&s[12..])),
                 s if s.starts_with('-') => {
                     return Err(format!("unrecognized argument: {arg}"));
                 }
@@ -255,11 +250,8 @@ mod tests {
 
     #[test]
     fn parsing_accepts_equals_form() {
-        let cli = Cli::parse_from(vec![
-            "capture.pcap".into(),
-            "--max-file-size=2048".into(),
-        ])
-        .unwrap();
+        let cli =
+            Cli::parse_from(vec!["capture.pcap".into(), "--max-file-size=2048".into()]).unwrap();
         assert_eq!(cli.max_file_size, Some(2048));
     }
 
@@ -289,22 +281,26 @@ mod tests {
 
     #[test]
     fn parsing_rejects_incomplete_or_conflicting_mask_options() {
-        assert!(Cli::parse_from(vec![
-            "capture.pcap".into(),
-            "-c".into(),
-            "--charset".into(),
-            "[a-z]".into(),
-        ])
-        .is_err());
-        assert!(Cli::parse_from(vec![
-            "capture.pcap".into(),
-            "-c".into(),
-            "--mask".into(),
-            "?d".into(),
-            "--wordlist".into(),
-            "words.txt".into(),
-        ])
-        .is_err());
+        assert!(
+            Cli::parse_from(vec![
+                "capture.pcap".into(),
+                "-c".into(),
+                "--charset".into(),
+                "[a-z]".into(),
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::parse_from(vec![
+                "capture.pcap".into(),
+                "-c".into(),
+                "--mask".into(),
+                "?d".into(),
+                "--wordlist".into(),
+                "words.txt".into(),
+            ])
+            .is_err()
+        );
     }
 
     #[test]
