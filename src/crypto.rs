@@ -142,6 +142,14 @@ fn compute_mic_with_zeroed_field(
 /// Verify a candidate borrowed from the engine's source, avoiding a candidate
 /// allocation on every failed verification.
 pub(crate) fn verify_handshake_password(handshake: &Handshake, password: &[u8]) -> CrackResult {
+    let mic_offset = handshake.m2.mic_offset_within_raw;
+    let Some(mic_end) = mic_offset.checked_add(MIC_LEN) else {
+        return CrackResult::Failed;
+    };
+    if mic_end > handshake.m2.raw.len() {
+        return CrackResult::Failed;
+    }
+
     let pmk = pmk_from_psk(password, &handshake.ssid);
     let ptk = compute_ptk(
         &pmk,
@@ -271,6 +279,25 @@ mod tests {
                 0xb4, 0x2d, 0xf5, 0xa3, 0x7d, 0x35, 0x20, 0x04, 0xcf, 0x18, 0x23, 0x3b, 0x3b, 0x06,
                 0x0e, 0xb9, 0xbc, 0x07, 0x52, 0x07, 0x3e, 0x67,
             ]
+        );
+    }
+
+    #[test]
+    fn zeroed_mic_computation_matches_explicit_zeroing() {
+        let kck = [0x42; KCK_LEN];
+        let mut raw = vec![0x5a; 99];
+        raw[81..97].fill(0x7c);
+
+        let mut explicitly_zeroed = raw.clone();
+        explicitly_zeroed[81..97].fill(0);
+
+        assert_eq!(
+            compute_mic_with_zeroed_field(&kck, &raw, 81),
+            Some(compute_mic(
+                &kck,
+                &explicitly_zeroed,
+                explicitly_zeroed.len()
+            ))
         );
     }
 
