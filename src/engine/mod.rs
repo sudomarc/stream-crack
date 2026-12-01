@@ -256,7 +256,7 @@ impl CrackEngine {
         if self.config.worker_count > MAX_WORKERS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "worker_count must not exceed 256",
+                "worker_count must not exceed 32",
             ));
         }
 
@@ -506,7 +506,7 @@ impl Pipeline {
         }
         if self.config.worker_count > MAX_WORKERS {
             return Err(Error::Configuration {
-                message: "pipeline worker_count must not exceed 256".to_string(),
+                message: "pipeline worker_count must not exceed 32".to_string(),
             });
         }
         if self.config.max_handshakes == 0 || self.config.max_handshakes > 512 {
@@ -615,8 +615,23 @@ impl Pipeline {
         let mut tested = 0u64;
         let mut handshakes_tested = 0usize;
         let mut batches_completed = 0u64;
-        let estimated_memory =
-            Self::estimate_memory(&extractor, &handshakes, self.config.batch_size);
+        let base_memory =
+            Self::estimate_memory(&extractor, &handshakes, self.config.batch_size, 1);
+        let available_worker_memory = self.config.max_memory_bytes.saturating_sub(base_memory);
+        let max_workers_by_memory = available_worker_memory / WORKER_STACK_BYTES;
+        let requested_workers =
+            effective_worker_count(self.config.worker_count, self.config.batch_size);
+        let worker_count = if requested_workers <= 1 || max_workers_by_memory == 0 {
+            1
+        } else {
+            requested_workers.min(max_workers_by_memory)
+        };
+        let estimated_memory = Self::estimate_memory(
+            &extractor,
+            &handshakes,
+            self.config.batch_size,
+            worker_count,
+        );
         let progress_snapshot =
             |candidates_tested, batches_completed, current_handshake| Progress {
                 candidates_tested,
@@ -683,7 +698,7 @@ impl Pipeline {
                     let outcome = verify_batch_parallel(
                         handshake,
                         &candidates,
-                        self.config.worker_count,
+                        worker_count,
                         |completed| {
                             progress(progress_snapshot(
                                 tested + completed as u64,
@@ -728,6 +743,7 @@ impl Pipeline {
         extractor: &StreamingExtractor,
         handshakes: &[Handshake],
         batch_size: usize,
+        worker_count: usize,
     ) -> usize {
         let handshake_bytes = handshakes.iter().fold(0usize, |total, handshake| {
             total
@@ -736,10 +752,16 @@ impl Pipeline {
                 .saturating_add(handshake.m2.raw.capacity())
         });
         let batch_bytes = batch_size.saturating_mul(size_of::<Vec<u8>>() + MAX_PASSWORD_LEN);
+        let worker_bytes = if worker_count > 1 {
+            worker_count.saturating_mul(WORKER_STACK_BYTES)
+        } else {
+            0
+        };
         extractor
             .estimated_buffered_bytes()
             .saturating_add(handshake_bytes)
             .saturating_add(batch_bytes)
+            .saturating_add(worker_bytes)
     }
 }
 
@@ -756,7 +778,8 @@ pub struct WordlistSource {
 
 const MAX_PASSWORD_LEN: usize = 63;
 const PARALLEL_BATCH_SIZE: usize = 128;
-const MAX_WORKERS: usize = 256;
+const MAX_WORKERS: usize = 32;
+const WORKER_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Read one candidate line while retaining at most 64 bytes, even when the
 /// input contains an attacker-controlled line with no newline delimiter.
