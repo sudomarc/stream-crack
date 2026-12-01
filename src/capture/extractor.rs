@@ -6,7 +6,7 @@
 //! stored candidates per pair.
 
 use crate::capture::{EapolCandidate, PacketRecord};
-use crate::domain::wpa2::{EapolFrame, Handshake, MacAddr, Nonce};
+use crate::domain::wpa2::Handshake;
 use std::collections::{HashMap, VecDeque};
 
 /// Configuration limits for the streaming extractor.
@@ -40,7 +40,6 @@ pub struct StreamingExtractor {
     config: ExtractorConfig,
     ssids: HashMap<[u8; 6], Vec<u8>>,
     pairs: HashMap<([u8; 6], [u8; 6]), PairState>,
-    record_index: u64,
     emitted_count: usize,
 }
 
@@ -55,14 +54,12 @@ impl StreamingExtractor {
             config,
             ssids: HashMap::new(),
             pairs: HashMap::new(),
-            record_index: 0,
             emitted_count: 0,
         }
     }
 
     /// Feed one packet record; returns any complete handshakes discovered.
     pub fn feed(&mut self, record: PacketRecord) -> Result<Vec<Handshake>, crate::error::Error> {
-        self.record_index = record.index;
 
         // Extract SSID from beacons
         if let Some((bssid, ssid)) = crate::capture::extract_beacon_bssid_ssid(
