@@ -115,6 +115,9 @@ jobs:
       - name: Release build
         run: cargo build --release --locked
 
+      - name: Benchmark WPA2 verification engine
+        run: cargo bench --bench wpa2_verify
+
   version:
     name: Calculate and tag the next version
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
