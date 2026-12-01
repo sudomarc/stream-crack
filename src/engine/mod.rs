@@ -66,7 +66,12 @@ pub trait CandidateSource {
 fn has_remaining_candidate<S: CandidateSource + ?Sized>(
     source: &mut S,
 ) -> Result<bool, io::Error> {
-    Ok(source.next()?.is_some())
+    while let Some(candidate) = source.next()? {
+        if is_valid_psk_candidate(&candidate) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Configuration caps before anything is allocated or tested.
@@ -901,6 +906,16 @@ mod tests {
     }
 
     const MIC_LEN: usize = 16;
+
+
+    #[test]
+    fn remaining_candidate_check_ignores_invalid_psks() {
+        let mut invalid = MaskSource::new("?d", 10).unwrap();
+        assert!(!has_remaining_candidate(&mut invalid).unwrap());
+
+        let mut valid = MaskSource::new("?l?l?l?l?l?l?l?l", 1).unwrap();
+        assert!(has_remaining_candidate(&mut valid).unwrap());
+    }
 
     #[test]
     fn candidate_line_reader_discards_megabyte_lines_before_returning_next_value() {
