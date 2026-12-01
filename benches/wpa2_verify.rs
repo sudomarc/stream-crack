@@ -45,7 +45,8 @@ fn synthetic_handshake() -> Handshake {
 }
 
 fn run_once(engine: &CrackEngine, handshake: &Handshake, path: &Path) -> Duration {
-    let mut source = WordlistSource::open(path.to_path_buf()).expect("open synthetic benchmark wordlist");
+    let mut source =
+        WordlistSource::open(path.to_path_buf()).expect("open synthetic benchmark wordlist");
     let started = Instant::now();
     let outcome = engine
         .run(handshake, &mut source, |_| true)
