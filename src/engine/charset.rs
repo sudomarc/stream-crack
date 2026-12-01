@@ -236,8 +236,7 @@ mod tests {
 
     #[test]
     fn parses_compact_configuration_line() {
-        let spec =
-            CharsetSpec::parse_config("charset = [a-z,0-9,@,#]; length = 8-12").unwrap();
+        let spec = CharsetSpec::parse_config("charset = [a-z,0-9,@,#]; length = 8-12").unwrap();
         assert_eq!((spec.min_length, spec.max_length), (8, 12));
     }
 
