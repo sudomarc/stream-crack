@@ -268,6 +268,7 @@ fn run_crack(
     let pipeline = Pipeline::new(PipelineConfig {
         max_candidates: 10_000_000,
         batch_size: 256,
+        worker_count: 0,
         max_handshakes: 64,
         max_memory_bytes: config.limits.max_memory,
         max_packet_size: usize::try_from(config.limits.max_packet_size).map_err(|_| {

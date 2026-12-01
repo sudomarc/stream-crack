@@ -31,32 +31,33 @@ pub fn pmk_from_psk(password: &[u8], ssid: &[u8]) -> [u8; PMK_LEN] {
     pmk
 }
 
-/// IEEE 802.11 SHA1-PRF.
+/// IEEE 802.11i SHA1-based PRF (IEEE 802.11i, 8.5.1.1).
 ///
-/// A_0 = HMAC-SHA1(K, label || 0x00 || message)
-/// A_i = HMAC-SHA1(K, A_{i-1}) for i >= 1
-/// result = A_0 || A_1 || ... truncated to `out_len` bytes.
+/// Each output block is HMAC-SHA1(K, label || 0x00 || message || counter),
+/// with an 8-bit counter starting at zero. This is not the iterative
+/// A(i)-chain construction used by TLS P_hash.
 fn sha1_prf(key: &[u8], label: &[u8], message: &[u8], out_len: usize) -> Vec<u8> {
-    let mut header = Vec::with_capacity(label.len() + 1 + message.len());
-    header.extend_from_slice(label);
-    header.push(0x00);
-    header.extend_from_slice(message);
+    let mut input = Vec::with_capacity(label.len() + 1 + message.len() + 1);
+    input.extend_from_slice(label);
+    input.push(0x00);
+    input.extend_from_slice(message);
 
-    let mut a = {
-        let mut mac = HmacSha1::new_from_slice(key).expect("HMAC accepts any key length");
-        mac.update(&header);
-        mac.finalize().into_bytes().to_vec()
-    };
-
+    let input_len = input.len();
     let mut out = Vec::with_capacity(out_len);
+    let mut counter = 0u8;
     while out.len() < out_len {
-        let remaining = out_len - out.len();
-        let take = remaining.min(a.len());
-        out.extend_from_slice(&a[..take]);
+        input.push(counter);
+        let mut mac = HmacSha1::new_from_slice(key).expect("HMAC accepts any key length");
+        mac.update(&input);
+        let block = mac.finalize().into_bytes();
+        input.truncate(input_len);
+
+        let take = (out_len - out.len()).min(block.len());
+        out.extend_from_slice(&block[..take]);
         if out.len() < out_len {
-            let mut mac = HmacSha1::new_from_slice(key).expect("HMAC accepts any key length");
-            mac.update(&a);
-            a = mac.finalize().into_bytes().to_vec();
+            counter = counter
+                .checked_add(1)
+                .expect("SHA1-PRF output exceeds its 8-bit counter space");
         }
     }
     out
@@ -119,8 +120,17 @@ pub fn compute_mic(kck: &[u8; KCK_LEN], frame: &[u8], frame_len: usize) -> [u8; 
 /// Verifies the MIC carried in handshake M2. Returns [`CrackResult::Success`]
 /// when a derived MIC matches the captured one. Malformed handshakes (MIC
 /// offset outside the captured frame) yield [`CrackResult::Failed`].
-pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> CrackResult {
-    let pmk = pmk_from_psk(&candidate.password, &handshake.ssid);
+/// Verify borrowed candidate bytes without allocating a PskCandidate.
+pub(crate) fn verify_handshake_password(handshake: &Handshake, password: &[u8]) -> bool {
+    let mic_offset = handshake.m2.mic_offset_within_raw;
+    let Some(mic_end) = mic_offset.checked_add(MIC_LEN) else {
+        return false;
+    };
+    if mic_end > handshake.m2.raw.len() {
+        return false;
+    }
+
+    let pmk = pmk_from_psk(password, &handshake.ssid);
     let ptk = compute_ptk(
         &pmk,
         &handshake.ap_mac,
@@ -130,16 +140,16 @@ pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> Crac
     );
     let kck = kck_for_ptk(&ptk);
 
-    let mic_offset = handshake.m2.mic_offset_within_raw;
-    if mic_offset + MIC_LEN > handshake.m2.raw.len() {
-        return CrackResult::Failed;
-    }
-
     let mut raw = handshake.m2.raw.clone();
-    raw[mic_offset..mic_offset + MIC_LEN].fill(0);
+    raw[mic_offset..mic_end].fill(0);
 
     let mic = compute_mic(&kck, &raw, raw.len());
-    if mic == handshake.m2.key_mic {
+    mic == handshake.m2.key_mic
+}
+
+/// Test one candidate password against a captured 4-way handshake.
+pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> CrackResult {
+    if verify_handshake_password(handshake, &candidate.password) {
         CrackResult::Success {
             password: candidate.password.clone(),
         }
@@ -208,6 +218,20 @@ mod tests {
     }
 
     #[test]
+    fn pmk_matches_independent_pbkdf2_hmac_sha1_vector() {
+        // Independently generated with Python hashlib.pbkdf2_hmac(
+        // "sha1", b"test12345", b"SC-Test", 4096, 32).
+        assert_eq!(
+            pmk_from_psk(b"test12345", b"SC-Test"),
+            [
+                0xd2, 0x94, 0x37, 0xb5, 0x94, 0xce, 0xb2, 0xd4, 0x61, 0x55, 0x64, 0x30, 0x9c, 0x27,
+                0x08, 0x5a, 0xe6, 0xa8, 0xa2, 0xa1, 0x76, 0x8a, 0xb2, 0xd7, 0x31, 0x0f, 0x4b, 0x62,
+                0x73, 0xe9, 0x1d, 0x10,
+            ]
+        );
+    }
+
+    #[test]
     fn pmk_with_empty_ssid_still_derives() {
         let pmk = pmk_from_psk(b"pw", &[]);
         assert_ne!(pmk, [0u8; 32]);
@@ -224,6 +248,29 @@ mod tests {
         let swapped = compute_ptk(&pmk, &sta, &ap, &s_nonce, &a_nonce);
         assert_eq!(normal, swapped);
         assert_ne!(normal, [0u8; 64]);
+    }
+
+    #[test]
+    fn ptk_matches_ieee_80211i_sha1_prf_known_answer() {
+        // Expected PTK independently calculated from the IEEE 802.11i
+        // counter-based SHA1-PRF construction documented by hostap's
+        // sha1_prf implementation (src/crypto/sha1-prf.c).
+        let pmk: [u8; PMK_LEN] = core::array::from_fn(|index| index as u8);
+        let ap = MacAddr::from_bytes([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        let sta = MacAddr::from_bytes([0x02, 0x00, 0x00, 0x00, 0x00, 0x02]);
+        let a_nonce = Nonce::from_bytes([0x11u8; 32]);
+        let s_nonce = Nonce::from_bytes([0x22u8; 32]);
+
+        assert_eq!(
+            compute_ptk(&pmk, &ap, &sta, &a_nonce, &s_nonce),
+            [
+                0xe4, 0xcf, 0x08, 0x08, 0x45, 0xb6, 0x81, 0x26, 0x4f, 0x57, 0xb5, 0xe8, 0x2f, 0xcb,
+                0x38, 0xa8, 0x25, 0xab, 0xcb, 0x3d, 0x03, 0x4e, 0xbe, 0x21, 0x1a, 0x7d, 0x29, 0xdb,
+                0x0d, 0x35, 0x8c, 0xee, 0x47, 0x3c, 0x30, 0x3d, 0x2c, 0xe4, 0x17, 0x4a, 0xce, 0x47,
+                0xb4, 0x2d, 0xf5, 0xa3, 0x7d, 0x35, 0x20, 0x04, 0xcf, 0x18, 0x23, 0x3b, 0x3b, 0x06,
+                0x0e, 0xb9, 0xbc, 0x07, 0x52, 0x07, 0x3e, 0x67,
+            ]
+        );
     }
 
     #[test]
@@ -247,7 +294,7 @@ mod tests {
     #[test]
     fn verify_handshake_rejects_malformed_mic_offset() {
         let (mut handshake, candidate) = handshake(b"malformed", b"pw");
-        handshake.m2.mic_offset_within_raw = handshake.m2.raw.len() + 1;
+        handshake.m2.mic_offset_within_raw = usize::MAX;
         assert_eq!(
             verify_handshake(&handshake, &candidate),
             CrackResult::Failed

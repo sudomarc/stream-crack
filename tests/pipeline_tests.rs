@@ -114,6 +114,7 @@ fn pipeline_scans_entire_capture_and_rewinds_sources_per_handshake() {
     let pipeline = Pipeline::new(PipelineConfig {
         max_candidates: 100,
         batch_size: 2,
+        worker_count: 1,
         max_handshakes: 8,
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
@@ -154,6 +155,7 @@ fn pipeline_rejects_a_memory_budget_too_small_for_one_bounded_stage() {
     let pipeline = Pipeline::new(PipelineConfig {
         max_candidates: 100,
         batch_size: 256,
+        worker_count: 1,
         max_handshakes: 8,
         max_memory_bytes: 1024,
         max_packet_size: 64 * 1024,
@@ -180,6 +182,7 @@ fn pipeline_streaming_memory_bounded() {
     let config = PipelineConfig {
         max_candidates: 1000,
         batch_size: 256,
+        worker_count: 1,
         max_handshakes: 64,
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
@@ -226,7 +229,8 @@ fn pipeline_batching_respects_batch_size() {
 
     let config = PipelineConfig {
         max_candidates: 1000,
-        batch_size: 2, // Small batch size for testing
+        batch_size: 2,
+        worker_count: 1, // Small batch size for testing
         max_handshakes: 64,
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
@@ -285,6 +289,7 @@ fn pipeline_enforces_candidate_cap() {
     let config = PipelineConfig {
         max_candidates: 3, // Cap at 3
         batch_size: 256,
+        worker_count: 1,
         max_handshakes: 64,
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
@@ -325,6 +330,7 @@ fn pipeline_limit_counts_only_handshakes_with_verified_candidates() {
     let pipeline = Pipeline::new(PipelineConfig {
         max_candidates: 3,
         batch_size: 2,
+        worker_count: 1,
         max_handshakes: 64,
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
@@ -369,6 +375,7 @@ fn pipeline_cancellation_via_progress() {
     let config = PipelineConfig {
         max_candidates: 1000,
         batch_size: 2,
+        worker_count: 1,
         max_handshakes: 64,
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
@@ -402,6 +409,52 @@ fn pipeline_cancellation_via_progress() {
 }
 
 #[test]
+fn pipeline_parallel_cancellation_counts_in_flight_verifications() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let pipeline = Pipeline::new(PipelineConfig {
+        max_candidates: 16,
+        batch_size: 16,
+        worker_count: 2,
+        max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
+        extractor_config: ExtractorConfig::default(),
+    });
+
+    let wordlist_path = env::temp_dir().join(format!(
+        "pipeline-parallel-cancel-{}.txt",
+        std::process::id()
+    ));
+    {
+        let mut file = File::create(&wordlist_path).unwrap();
+        for index in 0..16 {
+            writeln!(file, "parallel-password-{index:02}").unwrap();
+        }
+    }
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |progress: Progress| {
+            progress.candidates_tested < 1
+        })
+        .unwrap();
+
+    match outcome {
+        PipelineOutcome::Aborted { tested } => {
+            assert!((1..=16).contains(&tested));
+        }
+        other => panic!("expected Aborted after in-flight work drained, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_file(&wordlist_path);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn pipeline_cancellation_before_first_candidate() {
     let capture = handshake_capture(105);
     let path = write_fixture("pcap", &capture);
@@ -413,6 +466,7 @@ fn pipeline_cancellation_before_first_candidate() {
     let pipeline = Pipeline::new(PipelineConfig {
         max_candidates: 10,
         batch_size: 8,
+        worker_count: 1,
         max_handshakes: 64,
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
@@ -442,6 +496,7 @@ fn pipeline_progress_reporting() {
     let config = PipelineConfig {
         max_candidates: 100,
         batch_size: 10,
+        worker_count: 1,
         max_handshakes: 64,
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
@@ -569,6 +624,7 @@ fn extractor_pair_limit_enforced_in_pipeline() {
     let config = PipelineConfig {
         max_candidates: 100,
         batch_size: 10,
+        worker_count: 1,
         max_handshakes: 64,
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
@@ -729,6 +785,7 @@ fn pipeline_pcapng_format() {
     let config = PipelineConfig {
         max_candidates: 10,
         batch_size: 5,
+        worker_count: 1,
         max_handshakes: 64,
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,

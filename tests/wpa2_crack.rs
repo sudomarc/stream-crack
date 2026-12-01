@@ -50,10 +50,7 @@ fn crack_recovers_psk_from_synthetic_handshake() {
         stdout.contains("RESULT: PASSWORD FOUND"),
         "unexpected stdout: {stdout}"
     );
-    assert!(
-        stdout.contains("smoketest2026"),
-        "unexpected stdout: {stdout}"
-    );
+    assert!(stdout.contains("test12345"), "unexpected stdout: {stdout}");
 }
 
 #[test]
@@ -64,7 +61,7 @@ fn crack_reports_not_found_when_password_absent() {
     let content = std::fs::read_to_string(&wordlist).expect("wordlist readable");
     let filtered: String = content
         .lines()
-        .filter(|l| *l != "smoketest2026")
+        .filter(|l| *l != "test12345")
         .collect::<Vec<_>>()
         .join("\n");
     let tmp = std::env::temp_dir().join(format!("streamcrack-wl-{}.txt", std::process::id()));

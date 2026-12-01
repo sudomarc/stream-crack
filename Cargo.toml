@@ -42,6 +42,11 @@ opt-level = 2
 name = "streamcrack"
 path = "src/main.rs"
 
+[[bench]]
+name = "wpa2_verify"
+harness = false
+test = false
+
 [[bin]]
 name = "streamcrack-fuzz-pcap"
 path = "fuzz/pcap_fuzz.rs"
