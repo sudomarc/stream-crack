@@ -218,6 +218,21 @@ mod tests {
     }
 
     #[test]
+    fn pmk_matches_independent_pbkdf2_hmac_sha1_vector() {
+        // Independently generated with Python hashlib.pbkdf2_hmac(
+        // "sha1", b"test12345", b"SC-Test", 4096, 32).
+        assert_eq!(
+            pmk_from_psk(b"test12345", b"SC-Test"),
+            [
+                0xd2, 0x94, 0x37, 0xb5, 0x94, 0xce, 0xb2, 0xd4,
+                0x61, 0x55, 0x64, 0x30, 0x9c, 0x27, 0x08, 0x5a,
+                0xe6, 0xa8, 0xa2, 0xa1, 0x76, 0x8a, 0xb2, 0xd7,
+                0x31, 0x0f, 0x4b, 0x62, 0x73, 0xe9, 0x1d, 0x10,
+            ]
+        );
+    }
+
+    #[test]
     fn pmk_with_empty_ssid_still_derives() {
         let pmk = pmk_from_psk(b"pw", &[]);
         assert_ne!(pmk, [0u8; 32]);
