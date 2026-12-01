@@ -20,7 +20,6 @@ type HmacSha1 = Hmac<Sha1>;
 const PBKDF2_ITERATIONS: u32 = 4096;
 const PMK_LEN: usize = 32;
 const PTK_LEN: usize = 64;
-const PTK_MESSAGE_LEN: usize = 76;
 const KCK_LEN: usize = 16;
 const MIC_LEN: usize = 16;
 const PRF_LABEL: &[u8] = b"Pairwise key expansion";
@@ -64,37 +63,17 @@ fn sha1_prf(key: &[u8], label: &[u8], message: &[u8], out_len: usize) -> Vec<u8>
     out
 }
 
-fn compute_ptk_from_message(pmk: &[u8; PMK_LEN], message: &[u8; PTK_MESSAGE_LEN]) -> [u8; PTK_LEN] {
-    let output = sha1_prf(pmk, PRF_LABEL, message, PTK_LEN);
-    let mut ptk = [0u8; PTK_LEN];
-    ptk.copy_from_slice(&output);
-    ptk
-}
-
-/// Copy two fixed-size values into `out` in ascending lexicographic order.
-fn copy_sorted_pair<const N: usize>(a: &[u8; N], b: &[u8; N], out: &mut [u8]) {
-    let (first, second) = if a <= b { (a, b) } else { (b, a) };
-    out[..N].copy_from_slice(first);
-    out[N..2 * N].copy_from_slice(second);
-}
-
-/// Pairwise Transient Key (64 bytes): KCK(16) || KEK(16) || TK(32).
-fn build_ptk_message(
-    aa: &MacAddr,
-    spa: &MacAddr,
-    a_nonce: &Nonce,
-    s_nonce: &Nonce,
-) -> [u8; PTK_MESSAGE_LEN] {
-    let aa_bytes = aa.as_bytes();
-    let spa_bytes = spa.as_bytes();
-    let a_nonce_bytes = a_nonce.as_bytes();
-    let s_nonce_bytes = s_nonce.as_bytes();
-    let mut message = [0u8; PTK_MESSAGE_LEN];
-
-    copy_sorted_pair(&aa_bytes, &spa_bytes, &mut message[..12]);
-    copy_sorted_pair(&a_nonce_bytes, &s_nonce_bytes, &mut message[12..]);
-
-    message
+/// Concatenate `a` and `b` in ascending lexicographic order.
+fn sorted_concat(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    if a <= b {
+        out.extend_from_slice(a);
+        out.extend_from_slice(b);
+    } else {
+        out.extend_from_slice(b);
+        out.extend_from_slice(a);
+    }
+    out
 }
 
 /// Pairwise Transient Key (64 bytes): KCK(16) || KEK(16) || TK(32).
@@ -105,8 +84,13 @@ pub fn compute_ptk(
     a_nonce: &Nonce,
     s_nonce: &Nonce,
 ) -> [u8; PTK_LEN] {
-    let message = build_ptk_message(aa, spa, a_nonce, s_nonce);
-    compute_ptk_from_message(pmk, &message)
+    let mut message = sorted_concat(&aa.as_bytes(), &spa.as_bytes());
+    message.extend_from_slice(&sorted_concat(&a_nonce.as_bytes(), &s_nonce.as_bytes()));
+
+    let out = sha1_prf(pmk, PRF_LABEL, &message, PTK_LEN);
+    let mut ptk = [0u8; PTK_LEN];
+    ptk.copy_from_slice(out.as_slice());
+    ptk
 }
 
 /// Key Confirmation Key: PTK[0..16].
@@ -131,65 +115,41 @@ pub fn compute_mic(kck: &[u8; KCK_LEN], frame: &[u8], frame_len: usize) -> [u8; 
     mic
 }
 
-/// Handshake data prepared once before candidate verification begins.
-pub(crate) struct PreparedHandshake<'a> {
-    ssid: &'a [u8],
-    ptk_message: [u8; PTK_MESSAGE_LEN],
-    eapol_zeroed: Option<Vec<u8>>,
-    expected_mic: [u8; MIC_LEN],
-}
-
-impl<'a> PreparedHandshake<'a> {
-    pub(crate) fn new(handshake: &'a Handshake) -> Self {
-        let mic_offset = handshake.m2.mic_offset_within_raw;
-        let eapol_zeroed = mic_offset
-            .checked_add(MIC_LEN)
-            .filter(|&end| end <= handshake.m2.raw.len())
-            .map(|mic_end| {
-                let mut raw = handshake.m2.raw.clone();
-                raw[mic_offset..mic_end].fill(0);
-                raw
-            });
-
-        Self {
-            ssid: &handshake.ssid,
-            ptk_message: build_ptk_message(
-                &handshake.ap_mac,
-                &handshake.sta_mac,
-                &handshake.a_nonce,
-                &handshake.s_nonce,
-            ),
-            eapol_zeroed,
-            expected_mic: handshake.m2.key_mic,
-        }
-    }
-
-    pub(crate) fn verify_password(&self, password: &[u8]) -> CrackResult {
-        let Some(eapol_zeroed) = &self.eapol_zeroed else {
-            return CrackResult::Failed;
-        };
-
-        let pmk = pmk_from_psk(password, self.ssid);
-        let ptk = compute_ptk_from_message(&pmk, &self.ptk_message);
-        let kck = kck_for_ptk(&ptk);
-        let mic = compute_mic(&kck, eapol_zeroed, eapol_zeroed.len());
-
-        if mic == self.expected_mic {
-            CrackResult::Success {
-                password: password.to_vec(),
-            }
-        } else {
-            CrackResult::Failed
-        }
-    }
-}
-
 /// Test one candidate password against a captured 4-way handshake.
 ///
-/// The prepared context reuses the sorted PTK input and zeroed EAPOL frame
-/// across candidates, while malformed MIC offsets fail before PBKDF2.
+/// Verifies the MIC carried in handshake M2. Returns [`CrackResult::Success`]
+/// when a derived MIC matches the captured one. Malformed handshakes (MIC
+/// offset outside the captured frame) yield [`CrackResult::Failed`].
 pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> CrackResult {
-    PreparedHandshake::new(handshake).verify_password(&candidate.password)
+    let mic_offset = handshake.m2.mic_offset_within_raw;
+    let Some(mic_end) = mic_offset.checked_add(MIC_LEN) else {
+        return CrackResult::Failed;
+    };
+    if mic_end > handshake.m2.raw.len() {
+        return CrackResult::Failed;
+    }
+
+    let pmk = pmk_from_psk(&candidate.password, &handshake.ssid);
+    let ptk = compute_ptk(
+        &pmk,
+        &handshake.ap_mac,
+        &handshake.sta_mac,
+        &handshake.a_nonce,
+        &handshake.s_nonce,
+    );
+    let kck = kck_for_ptk(&ptk);
+
+    let mut raw = handshake.m2.raw.clone();
+    raw[mic_offset..mic_end].fill(0);
+
+    let mic = compute_mic(&kck, &raw, raw.len());
+    if mic == handshake.m2.key_mic {
+        CrackResult::Success {
+            password: candidate.password.clone(),
+        }
+    } else {
+        CrackResult::Failed
+    }
 }
 
 #[cfg(test)]
@@ -291,16 +251,6 @@ mod tests {
                 0x0e, 0xb9, 0xbc, 0x07, 0x52, 0x07, 0x3e, 0x67,
             ]
         );
-    }
-
-    #[test]
-    fn prepared_handshake_zeroes_mic_field_once() {
-        let (handshake, _) = handshake(b"prepared", b"correct-horse-battery-staple");
-        let prepared = PreparedHandshake::new(&handshake);
-        let mut expected = handshake.m2.raw.clone();
-        expected[81..97].fill(0);
-
-        assert_eq!(prepared.eapol_zeroed.as_deref(), Some(expected.as_slice()));
     }
 
     #[test]
