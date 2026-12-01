@@ -42,6 +42,7 @@ fn sha1_prf(key: &[u8], label: &[u8], message: &[u8], out_len: usize) -> Vec<u8>
     input.push(0x00);
     input.extend_from_slice(message);
 
+    let input_len = input.len();
     let mut out = Vec::with_capacity(out_len);
     let mut counter = 0u8;
     while out.len() < out_len {
@@ -49,7 +50,7 @@ fn sha1_prf(key: &[u8], label: &[u8], message: &[u8], out_len: usize) -> Vec<u8>
         let mut mac = HmacSha1::new_from_slice(key).expect("HMAC accepts any key length");
         mac.update(&input);
         let block = mac.finalize().into_bytes();
-        input.pop();
+        input.truncate(input_len);
 
         let take = (out_len - out.len()).min(block.len());
         out.extend_from_slice(&block[..take]);
