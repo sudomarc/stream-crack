@@ -56,6 +56,7 @@ fn main() {
     let engine = CrackEngine::new(CrackConfig {
         max_candidates: CANDIDATES as u64,
         progress_every: CANDIDATES as u64,
+        worker_count: 0,
     });
     let mut timings = Vec::with_capacity(ROUNDS);
 
