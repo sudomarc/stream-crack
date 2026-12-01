@@ -47,10 +47,16 @@ jobs:
           <strong>@@STREAMCRACK_VERSION@@</strong>
           <span>v@@STREAMCRACK_VERSION@@</span>
           <footer>@@STREAMCRACK_VERSION@@</footer>
+          <p>Package: streamcrack_@@STREAMCRACK_VERSION@@-1_amd64.deb</p>
+          <p>APT: @@STREAMCRACK_VERSION@@-1</p>
+          <p>Version note: @@STREAMCRACK_VERSION@@</p>
+          <p>Download: @@STREAMCRACK_VERSION@@</p>
+          <p>Install: @@STREAMCRACK_VERSION@@</p>
+          <p>Another field: @@STREAMCRACK_VERSION@@</p>
           EOF
 
           bash scripts/render-pages-version.sh "${fixture}/Cargo.toml" "${fixture}/index.html"
-          test "$(grep -oF '1.2.3' "${fixture}/index.html" | wc -l)" -eq 3
+          test "$(grep -oF '1.2.3' "${fixture}/index.html" | wc -l)" -eq 9
           if grep -Fq '@@STREAMCRACK_VERSION@@' "${fixture}/index.html"; then
             echo "Unrendered version token remains in the generated page." >&2
             exit 1
