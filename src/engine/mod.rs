@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use crate::capture::reader::CaptureReader;
 use crate::capture::{ExtractorConfig, StreamingExtractor};
-use crate::crypto::verify_handshake_password;
+use crate::crypto::PreparedHandshake;
 use crate::domain::wpa2::{CrackResult, Handshake};
 use crate::error::Error;
 
@@ -122,6 +122,7 @@ impl CrackEngine {
             ));
         }
 
+        let prepared = PreparedHandshake::new(handshake);
         let mut tested: u64 = 0;
 
         loop {
@@ -148,7 +149,7 @@ impl CrackEngine {
                 continue;
             }
 
-            let result = verify_handshake_password(handshake, &candidate);
+            let result = prepared.verify_password(&candidate);
             tested += 1;
 
             match result {
@@ -458,6 +459,7 @@ impl Pipeline {
         }
 
         for (handshake_idx, handshake) in handshakes.iter().enumerate() {
+            let prepared = PreparedHandshake::new(handshake);
             let mut current_handshake_tested = false;
             if handshake_idx > 0 {
                 // Every handshake receives the same candidate sequence. Sources
@@ -495,7 +497,7 @@ impl Pipeline {
                         continue;
                     }
 
-                    let result = verify_handshake_password(handshake, &candidate);
+                    let result = prepared.verify_password(&candidate);
                     tested += 1;
                     if !current_handshake_tested {
                         handshakes_tested += 1;
