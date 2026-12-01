@@ -51,7 +51,7 @@ fn crack_recovers_psk_from_synthetic_handshake() {
         "unexpected stdout: {stdout}"
     );
     assert!(
-        stdout.contains("smoketest2026"),
+        stdout.contains("test12345"),
         "unexpected stdout: {stdout}"
     );
 }
