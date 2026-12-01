@@ -1,10 +1,10 @@
 //! Streaming WPA2 handshake extractor with bounded memory.
 //!
-//! Consumes packet records one at a time and emits complete handshakes
-//! as soon as both EAPOL-Key messages for a MAC pair are observed.
-//! Internal state is bounded by explicit limits on concurrent pairs and
-//! stored candidates per pair.
+//! Packet records are consumed one at a time. EAPOL candidates are retained
+//! within explicit per-pair and global limits, then associated at end of
+//! capture so a later management frame can supply the SSID.
 
+use super::eapol::assemble_pair_handshakes;
 use crate::capture::{EapolCandidate, PacketRecord};
 use crate::domain::wpa2::Handshake;
 use std::collections::{HashMap, VecDeque};
@@ -15,7 +15,7 @@ pub struct ExtractorConfig {
     /// Maximum number of concurrent MAC pairs to track.
     /// When exceeded, the least-recently-seen pair is evicted.
     pub max_concurrent_pairs: usize,
-    /// Maximum EAPOL candidates to retain per pair (minimum 2).
+    /// Maximum M1/M2 candidates to retain per pair.
     pub max_candidates_per_pair: usize,
 }
 
@@ -32,7 +32,7 @@ impl Default for ExtractorConfig {
 #[derive(Debug)]
 struct PairState {
     candidates: VecDeque<EapolCandidate>,
-    last_seen: u64, // record index for LRU
+    last_seen: u64,
 }
 
 /// Streaming handshake extractor.
@@ -44,10 +44,8 @@ pub struct StreamingExtractor {
 }
 
 impl StreamingExtractor {
-    /// Create a new extractor with the given configuration.
+    /// Create a new extractor with bounded caller-supplied limits.
     pub fn new(mut config: ExtractorConfig) -> Self {
-        // Bound caller-supplied configuration and retain enough EAPOL messages
-        // to tolerate a small number of retransmissions before M1/M2 arrive.
         config.max_concurrent_pairs = config.max_concurrent_pairs.clamp(1, 512);
         config.max_candidates_per_pair = config.max_candidates_per_pair.clamp(4, 8);
         Self {
@@ -58,26 +56,27 @@ impl StreamingExtractor {
         }
     }
 
-    /// Feed one packet record; returns any complete handshakes discovered.
+    /// Feed one packet record. Handshakes are assembled at EOF so a supported
+    /// management frame arriving later can provide the SSID.
     pub fn feed(&mut self, record: PacketRecord) -> Result<Vec<Handshake>, crate::error::Error> {
-
-        // Extract SSID from beacons
-        if let Some((bssid, ssid)) = crate::capture::extract_beacon_bssid_ssid(
-            record.link_type,
-            &record.payload,
-        )
-        .filter(|(bssid, _)| {
-            self.ssids.len() < self.config.max_concurrent_pairs || self.ssids.contains_key(bssid)
-        }) {
+        if let Some((bssid, ssid)) =
+            crate::capture::extract_beacon_bssid_ssid(record.link_type, &record.payload)
+                .filter(|(bssid, _)| {
+                    self.ssids.len() < self.config.max_concurrent_pairs
+                        || self.ssids.contains_key(bssid)
+                })
+        {
             self.ssids.entry(bssid).or_insert(ssid);
         }
 
-        // Extract EAPOL candidate
-        if let Some(cand) = crate::capture::extract_from_packet(record.link_type, &record.payload) {
-            let pair = if cand.mac_a <= cand.mac_b {
-                (cand.mac_a, cand.mac_b)
+        if let Some(candidate) =
+            crate::capture::extract_from_packet(record.link_type, &record.payload)
+                .filter(|candidate| candidate.is_message1() || candidate.is_message2())
+        {
+            let pair = if candidate.mac_a <= candidate.mac_b {
+                (candidate.mac_a, candidate.mac_b)
             } else {
-                (cand.mac_b, cand.mac_a)
+                (candidate.mac_b, candidate.mac_a)
             };
 
             let state = self.pairs.entry(pair).or_insert_with(|| PairState {
@@ -86,44 +85,60 @@ impl StreamingExtractor {
             });
             state.last_seen = record.index;
 
-            // Add candidate, enforce per-pair limit
-            state.candidates.push_back(cand);
-            while state.candidates.len() > self.config.max_candidates_per_pair {
-                state.candidates.pop_front();
+            // Exact retransmissions do not consume another candidate slot.
+            let duplicate = state.candidates.iter().any(|existing| {
+                existing.key_info == candidate.key_info
+                    && existing.key_length == candidate.key_length
+                    && existing.replay_counter == candidate.replay_counter
+                    && existing.key_nonce == candidate.key_nonce
+                    && existing.key_mic == candidate.key_mic
+                    && existing.eapol == candidate.eapol
+            });
+            if !duplicate {
+                state.candidates.push_back(candidate);
+                while state.candidates.len() > self.config.max_candidates_per_pair {
+                    state.candidates.pop_front();
+                }
             }
 
-            // Enforce global pair limit (LRU eviction)
             if self.pairs.len() > self.config.max_concurrent_pairs {
                 self.evict_lru_pair();
-            }
-
-            // Check if this pair now has a complete handshake
-            if let Some(handshake) = self.try_assemble_handshake(pair)? {
-                return Ok(vec![handshake]);
             }
         }
 
         Ok(Vec::new())
     }
 
-    /// Signal end of stream; flush any pending complete handshakes.
+    /// Signal end of stream and assemble every valid association for which an
+    /// SSID was observed in any supported management frame in the capture.
     pub fn finish(&mut self) -> Result<Vec<Handshake>, crate::error::Error> {
+        let pairs: Vec<_> = self.pairs.keys().copied().collect();
         let mut out = Vec::new();
-        let pairs: Vec<_> = self.pairs.keys().cloned().collect();
+
         for pair in pairs {
-            if let Some(handshake) = self.try_assemble_handshake(pair)? {
-                out.push(handshake);
-            }
+            let handshakes = match (
+                self.ssids.get(&pair.0).or_else(|| self.ssids.get(&pair.1)),
+                self.pairs.get(&pair),
+            ) {
+                (Some(ssid), Some(state)) => {
+                    assemble_pair_handshakes(&state.candidates, pair.0, pair.1, ssid)
+                }
+                _ => Vec::new(),
+            };
+            self.emitted_count = self.emitted_count.saturating_add(handshakes.len());
+            out.extend(handshakes);
+            self.pairs.remove(&pair);
         }
+
         Ok(out)
     }
 
-    /// Current number of buffered MAC pairs (for flow control).
+    /// Current number of buffered MAC pairs.
     pub fn buffered(&self) -> usize {
         self.pairs.len()
     }
 
-    /// Total handshakes emitted so far.
+    /// Total handshakes emitted by finish().
     pub fn emitted_count(&self) -> usize {
         self.emitted_count
     }
@@ -158,69 +173,9 @@ impl StreamingExtractor {
     }
 
     fn evict_lru_pair(&mut self) {
-        if let Some((&lru_pair, _)) = self.pairs.iter().min_by_key(|(_, s)| s.last_seen) {
+        if let Some((&lru_pair, _)) = self.pairs.iter().min_by_key(|(_, state)| state.last_seen) {
             self.pairs.remove(&lru_pair);
         }
-    }
-
-    fn try_assemble_handshake(
-        &mut self,
-        pair: ([u8; 6], [u8; 6]),
-    ) -> Result<Option<Handshake>, crate::error::Error> {
-        let state = match self.pairs.get(&pair) {
-            Some(s) if s.candidates.len() >= 2 => s,
-            _ => return Ok(None),
-        };
-
-        let (Some(m1), Some(m2)) = (
-            state
-                .candidates
-                .iter()
-                .find(|candidate| candidate.is_message1()),
-            state
-                .candidates
-                .iter()
-                .find(|candidate| candidate.is_message2()),
-        ) else {
-            return Ok(None);
-        };
-        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) = (m1.key_nonce, m2.key_mic, m2.key_nonce)
-        else {
-            return Ok(None);
-        };
-
-        let ssid = self
-            .ssids
-            .get(&pair.0)
-            .cloned()
-            .or_else(|| self.ssids.get(&pair.1).cloned())
-            .unwrap_or_default();
-
-        let m2 = EapolFrame {
-            descriptor_type: 2,
-            key_info: m2.key_info,
-            key_length: 0,
-            replay_counter: [0; 8],
-            key_nonce: Nonce::from_bytes(nonce_b),
-            key_mic: mic_b,
-            mic_offset_within_raw: m2.mic_offset,
-            raw: m2.eapol.clone(),
-        };
-
-        let handshake = Handshake {
-            ssid,
-            ap_mac: MacAddr::from_bytes(pair.0),
-            sta_mac: MacAddr::from_bytes(pair.1),
-            a_nonce: Nonce::from_bytes(nonce_a),
-            s_nonce: Nonce::from_bytes(nonce_b),
-            m2,
-        };
-
-        self.emitted_count += 1;
-        // Remove this pair after emitting to avoid duplicate emission
-        self.pairs.remove(&pair);
-
-        Ok(Some(handshake))
     }
 }
 
@@ -326,7 +281,7 @@ mod tests {
         assert_eq!(handshakes[0].m2.key_mic, [0x33; 16]);
         assert_eq!(handshakes[0].m2.replay_counter, [0; 8]);
         assert_eq!(handshakes[0].m2.key_length, 16);
-        assert_eq!(handshakes[0].ssid, b"LateNet");
+        assert_eq!(handshakes[0].ssid, b"LateNet".to_vec());
         assert_eq!(extractor.emitted_count(), 1);
     }
 
