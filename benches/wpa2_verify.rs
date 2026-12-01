@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use streamcrack::crypto::{compute_mic, compute_ptk, kck_for_ptk, pmk_from_psk};
@@ -44,7 +44,7 @@ fn synthetic_handshake() -> Handshake {
     }
 }
 
-fn run_once(engine: &CrackEngine, handshake: &Handshake, path: &PathBuf) -> Duration {
+fn run_once(engine: &CrackEngine, handshake: &Handshake, path: &Path) -> Duration {
     let mut source =
         WordlistSource::open(path.clone()).expect("open synthetic benchmark wordlist");
     let started = Instant::now();
