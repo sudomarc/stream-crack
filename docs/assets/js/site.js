@@ -133,8 +133,12 @@
 
   async function copyText(value) {
     if (navigator.clipboard?.writeText && window.isSecureContext) {
-      await navigator.clipboard.writeText(value);
-      return;
+      try {
+        await navigator.clipboard.writeText(value);
+        return;
+      } catch {
+        // Fall back when clipboard permissions are denied.
+      }
     }
 
     const temporary = document.createElement("textarea");
@@ -144,7 +148,9 @@
     temporary.style.opacity = "0";
     temporary.style.pointerEvents = "none";
     document.body.append(temporary);
+    temporary.focus();
     temporary.select();
+    temporary.setSelectionRange(0, temporary.value.length);
     const copied = document.execCommand("copy");
     temporary.remove();
     if (!copied) throw new Error("Copie indisponible dans ce navigateur.");
