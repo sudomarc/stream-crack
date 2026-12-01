@@ -7,7 +7,7 @@ use streamcrack::domain::wpa2::{EapolFrame, Handshake, MacAddr, Nonce};
 use streamcrack::engine::{CrackConfig, CrackEngine, CrackOutcome, WordlistSource};
 
 const CANDIDATES: usize = 128;
-// Median across repeated runs reduces short-run scheduler noise.
+// Median across repeated runs reduces short-run scheduler noise; comparison runs both revisions on one runner.
 const ROUNDS: usize = 5;
 
 fn synthetic_handshake() -> Handshake {
