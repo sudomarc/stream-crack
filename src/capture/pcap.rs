@@ -36,6 +36,7 @@ pub(crate) struct PcapStream<R: Read + Seek> {
     packet_index: u64,
     packet_limit: u32,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    diagnostic_limit: usize,
 }
 
 impl<R: Read + Seek> PcapStream<R> {
@@ -94,6 +95,7 @@ impl<R: Read + Seek> PcapStream<R> {
             packet_index: 0,
             packet_limit,
             diagnostics: Vec::new(),
+            diagnostic_limit: (limits.max_memory / 256).min(4_096),
         })
     }
 
@@ -177,7 +179,7 @@ impl<R: Read + Seek> PcapStream<R> {
                 .saturating_add(u64::from(ts_frac))
         };
 
-        if incl_len > orig_len {
+        if incl_len > orig_len && self.diagnostics.len() < self.diagnostic_limit {
             self.diagnostics.push(Diagnostic {
                 offset: Some(self.read_bytes),
                 kind: crate::domain::DiagnosticKind::InconsistentLengths,
