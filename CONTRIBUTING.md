@@ -9,6 +9,7 @@ StreamCrack is a Rust TUI project focused on WPA2 Wi-Fi password auditing and re
 4. Explain design choices, resource implications, and dependency additions.
 5. Update documentation whenever behavior or supported formats change.
 6. Do not submit private captures, credentials, or sensitive traffic.
+7. Prefix commit messages and pull request titles with Conventional Commit types such as `feat:`, `fix:`, or `chore:`; release versioning depends on these prefixes. See [the release process](docs/RELEASING.md).
 
 ## Required checks
     cargo fmt --all -- --check
