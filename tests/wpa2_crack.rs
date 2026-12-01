@@ -61,7 +61,7 @@ fn crack_reports_not_found_when_password_absent() {
     let content = std::fs::read_to_string(&wordlist).expect("wordlist readable");
     let filtered: String = content
         .lines()
-        .filter(|l| *l != "smoketest2026")
+        .filter(|l| *l != "test12345")
         .collect::<Vec<_>>()
         .join("\n");
     let tmp = std::env::temp_dir().join(format!("streamcrack-wl-{}.txt", std::process::id()));
