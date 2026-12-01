@@ -615,8 +615,7 @@ impl Pipeline {
         let mut tested = 0u64;
         let mut handshakes_tested = 0usize;
         let mut batches_completed = 0u64;
-        let base_memory =
-            Self::estimate_memory(&extractor, &handshakes, self.config.batch_size, 1);
+        let base_memory = Self::estimate_memory(&extractor, &handshakes, self.config.batch_size, 1);
         let available_worker_memory = self.config.max_memory_bytes.saturating_sub(base_memory);
         let max_workers_by_memory = available_worker_memory / WORKER_STACK_BYTES;
         let requested_workers =
@@ -695,18 +694,14 @@ impl Pipeline {
                         break;
                     }
 
-                    let outcome = verify_batch_parallel(
-                        handshake,
-                        &candidates,
-                        worker_count,
-                        |completed| {
+                    let outcome =
+                        verify_batch_parallel(handshake, &candidates, worker_count, |completed| {
                             progress(progress_snapshot(
                                 tested + completed as u64,
                                 batches_completed,
                                 handshake_idx,
                             ))
-                        },
-                    );
+                        });
                     let completed = outcome.completed() as u64;
                     tested += completed;
                     if completed > 0 && !current_handshake_tested {
