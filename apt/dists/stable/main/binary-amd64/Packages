@@ -1,14 +1,14 @@
 Package: streamcrack
-Version: 1.1.0-1
+Version: 1.2.0-1
 Architecture: amd64
 Maintainer: StreamCrack Team <release@streamcrack.example.org>
 Installed-Size: 1800
 Depends: libc6 (>= 2.35)
-Filename: pool/main/s/streamcrack/streamcrack_1.1.0-1_amd64.deb
-Size: 409440
-MD5sum: 0e738cea571f410e28a0d7b4d3c002ce
-SHA1: ac77c65637d9a26bc77df4da1f359c600e1976e6
-SHA256: e31735813a046588459d1e0fba03c09dcf5390007c23d9f3446c0c064534af84
+Filename: pool/main/s/streamcrack/streamcrack_1.2.0-1_amd64.deb
+Size: 416150
+MD5sum: a629d6b8edc39076b7f542fce925a2b4
+SHA1: d357435f59255b04a3757ef88e9c62a0e943f3a3
+SHA256: d4dcacb909d4bfc68df0f9d0f667034169531de775c5e9d4b4c56695366f2471
 Section: net
 Priority: optional
 Homepage: https://sudomarc.github.io/stream-crack/
