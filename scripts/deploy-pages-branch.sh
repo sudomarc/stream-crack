@@ -44,6 +44,9 @@ git -C "${ROOT}" worktree add --detach "${WORKTREE}" "refs/remotes/origin/${PUBL
 find "${WORKTREE}" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf -- {} +
 cp -a "${SOURCE_DIR}/." "${WORKTREE}/"
 
+# Resolve the site version from the package manifest before publishing.
+bash "${ROOT}/scripts/render-pages-version.sh" "${ROOT}/Cargo.toml" "${WORKTREE}/index.html"
+
 git -C "${WORKTREE}" add --all
 if git -C "${WORKTREE}" diff --cached --quiet; then
   echo "GitHub Pages content is already up to date on ${PUBLISH_BRANCH}."

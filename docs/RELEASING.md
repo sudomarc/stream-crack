@@ -24,7 +24,7 @@ For a release-worthy push to `main`, the workflow:
 2. Calculates the next SemVer version, updates Cargo metadata, and creates the matching `vX.Y.Z` tag.
 3. Builds the Debian package on Ubuntu 22.04 and publishes it as a GitHub Release asset.
 4. Refreshes and signs the APT repository when `STREAMCRACK_GPG_PRIVATE_KEY` is configured.
-5. Publishes `docs/` and the APT repository to the configured `gh-pages` branch.
+5. Renders the website version from the `[package].version` value in `Cargo.toml`, then publishes `docs/` and the APT repository to the configured `gh-pages` branch.
 
 If the APT signing secret is unavailable, the GitHub Release is still published, but the signed APT repository is left unchanged and the workflow emits a warning.
 

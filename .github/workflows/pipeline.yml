@@ -32,6 +32,42 @@ jobs:
       - name: Validate shell scripts
         run: bash -n scripts/*.sh
 
+      - name: Test GitHub Pages version rendering
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          trap 'rm -rf "${fixture}"' EXIT
+          cat > "${fixture}/Cargo.toml" <<'EOF'
+          [package]
+          name = "streamcrack"
+          version = "1.2.3"
+          EOF
+          cat > "${fixture}/index.html" <<'EOF'
+          <strong>@@STREAMCRACK_VERSION@@</strong>
+          <span>v@@STREAMCRACK_VERSION@@</span>
+          <footer>@@STREAMCRACK_VERSION@@</footer>
+          <p>Package: streamcrack_@@STREAMCRACK_VERSION@@-1_amd64.deb</p>
+          <p>APT: @@STREAMCRACK_VERSION@@-1</p>
+          <p>Version note: @@STREAMCRACK_VERSION@@</p>
+          <p>Download: @@STREAMCRACK_VERSION@@</p>
+          <p>Install: @@STREAMCRACK_VERSION@@</p>
+          <p>Another field: @@STREAMCRACK_VERSION@@</p>
+          EOF
+
+          bash scripts/render-pages-version.sh "${fixture}/Cargo.toml" "${fixture}/index.html"
+          test "$(grep -oF '1.2.3' "${fixture}/index.html" | wc -l)" -eq 9
+          if grep -Fq '@@STREAMCRACK_VERSION@@' "${fixture}/index.html"; then
+            echo "Unrendered version token remains in the generated page." >&2
+            exit 1
+          fi
+
+          sed -i 's/1.2.3/1.2/' "${fixture}/Cargo.toml"
+          if bash scripts/render-pages-version.sh "${fixture}/Cargo.toml" "${fixture}/index.html"; then
+            echo "Invalid package version was unexpectedly accepted." >&2
+            exit 1
+          fi
+
       - name: Install APT repository tooling
         run: |
           sudo apt-get update
