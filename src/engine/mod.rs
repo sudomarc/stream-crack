@@ -108,56 +108,64 @@ fn verify_batch_parallel<F>(
     candidates: &[Vec<u8>],
     requested_workers: usize,
     mut on_failed: F,
-) -> BatchVerification
+) -> io::Result<BatchVerification>
 where
     F: FnMut(usize) -> bool,
 {
     let workers = effective_worker_count(requested_workers, candidates.len());
     if workers == 0 {
-        return BatchVerification::Exhausted { completed: 0 };
+        return Ok(BatchVerification::Exhausted { completed: 0 });
     }
 
     if workers == 1 {
         let mut completed = 0;
         for (index, candidate) in candidates.iter().enumerate() {
             if verify_handshake_password(handshake, candidate) {
-                return BatchVerification::Found {
+                return Ok(BatchVerification::Found {
                     index,
                     completed: completed + 1,
-                };
+                });
             }
             completed += 1;
             if !on_failed(completed) {
-                return BatchVerification::Aborted { completed };
+                return Ok(BatchVerification::Aborted { completed });
             }
         }
-        return BatchVerification::Exhausted { completed };
+        return Ok(BatchVerification::Exhausted { completed });
     }
 
     let next = AtomicUsize::new(0);
     let cancelled = AtomicBool::new(false);
     let (sender, receiver) = mpsc::sync_channel::<(usize, bool)>(workers);
 
-    thread::scope(|scope| {
-        for _ in 0..workers {
+    thread::scope(|scope| -> io::Result<BatchVerification> {
+        for worker_index in 0..workers {
             let sender = sender.clone();
             let next = &next;
             let cancelled = &cancelled;
-            scope.spawn(move || {
-                loop {
-                    if cancelled.load(Ordering::Acquire) {
-                        break;
+            let spawn_result = thread::Builder::new()
+                .name(format!("streamcrack-wpa2-{worker_index}"))
+                .stack_size(WORKER_STACK_BYTES)
+                .spawn_scoped(scope, move || {
+                    loop {
+                        if cancelled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        if index >= candidates.len() {
+                            break;
+                        }
+                        let matched = verify_handshake_password(handshake, &candidates[index]);
+                        if sender.send((index, matched)).is_err() {
+                            break;
+                        }
                     }
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= candidates.len() {
-                        break;
-                    }
-                    let matched = verify_handshake_password(handshake, &candidates[index]);
-                    if sender.send((index, matched)).is_err() {
-                        break;
-                    }
-                }
-            });
+                });
+
+            if let Err(error) = spawn_result {
+                cancelled.store(true, Ordering::Release);
+                return Err(error);
+            }
         }
         drop(sender);
 
@@ -189,13 +197,14 @@ where
             }
         }
 
-        if let Some(index) = found {
+        let outcome = if let Some(index) = found {
             BatchVerification::Found { index, completed }
         } else if aborted {
             BatchVerification::Aborted { completed }
         } else {
             BatchVerification::Exhausted { completed }
-        }
+        };
+        Ok(outcome)
     })
 }
 
@@ -308,7 +317,7 @@ impl CrackEngine {
                     let count = tested + completed as u64;
                     !count.is_multiple_of(self.config.progress_every) || progress(count)
                 },
-            );
+            )?;
             tested += outcome.completed() as u64;
 
             match outcome {
@@ -595,7 +604,7 @@ impl Pipeline {
 
         let mut discovered = extractor.finish()?;
         for handshake in discovered.drain(..) {
-            if handshakes.len() >= self.config.max_handshakes {
+            if handshakes.len() >= max_handshakes {
                 return Err(Error::LimitExceeded {
                     message: format!(
                         "capture contains more than {} complete handshakes",
@@ -699,7 +708,8 @@ impl Pipeline {
                                 batches_completed,
                                 handshake_idx,
                             ))
-                        });
+                        })
+                        .map_err(Error::Io)?;
                     let completed = outcome.completed() as u64;
                     tested += completed;
                     if completed > 0 && !current_handshake_tested {
