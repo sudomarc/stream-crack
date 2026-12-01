@@ -6,7 +6,6 @@
 use std::env;
 use std::fs::File;
 use std::io::Write;
-use std::path::PathBuf;
 
 use streamcrack::capture::{CaptureReader, ExtractorConfig, StreamingExtractor};
 use streamcrack::config::Limits;
@@ -385,7 +384,6 @@ fn pipeline_progress_reporting() {
     let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
 
     let mut progress_calls = 0;
-    let mut last_tested = 0;
     let mut progress_values = Vec::new();
 
     let outcome = pipeline
@@ -592,7 +590,6 @@ fn checkpoint_resume_integration() {
 
 #[test]
 fn pipeline_pcapng_format() {
-    let capture = handshake_capture(105);
     // Convert to PCAPNG
     use crate::fixtures::pcapng;
     let a1 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
