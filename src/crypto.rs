@@ -37,12 +37,7 @@ pub fn pmk_from_psk(password: &[u8], ssid: &[u8]) -> [u8; PMK_LEN] {
 /// Each output block is HMAC-SHA1(K, label || 0x00 || message || counter),
 /// with an 8-bit counter starting at zero. This is not the iterative
 /// A(i)-chain construction used by TLS P_hash.
-fn sha1_prf(
-    key: &[u8],
-    label: &[u8],
-    message: &[u8],
-    out_len: usize,
-) -> Vec<u8> {
+fn sha1_prf(key: &[u8], label: &[u8], message: &[u8], out_len: usize) -> Vec<u8> {
     let mut input = Vec::with_capacity(label.len() + 1 + message.len() + 1);
     input.extend_from_slice(label);
     input.push(0x00);
@@ -69,10 +64,7 @@ fn sha1_prf(
     out
 }
 
-fn compute_ptk_from_message(
-    pmk: &[u8; PMK_LEN],
-    message: &[u8; PTK_MESSAGE_LEN],
-) -> [u8; PTK_LEN] {
+fn compute_ptk_from_message(pmk: &[u8; PMK_LEN], message: &[u8; PTK_MESSAGE_LEN]) -> [u8; PTK_LEN] {
     let output = sha1_prf(pmk, PRF_LABEL, message, PTK_LEN);
     let mut ptk = [0u8; PTK_LEN];
     ptk.copy_from_slice(&output);
