@@ -408,7 +408,9 @@ pub(crate) fn assemble_pair_handshakes(
         };
         if a_nonce.iter().all(|byte| *byte == 0)
             || m1s.iter().any(|candidate| {
-                candidate.key_nonce != Some(a_nonce) || candidate.key_length != m1.key_length
+                candidate.key_nonce != Some(a_nonce)
+                    || candidate.key_length != m1.key_length
+                    || candidate.eapol != m1.eapol
             })
         {
             continue;
@@ -432,6 +434,7 @@ pub(crate) fn assemble_pair_handshakes(
                 candidate.key_nonce != Some(s_nonce)
                     || candidate.key_mic != Some(mic)
                     || candidate.key_length != m2.key_length
+                    || candidate.eapol != m2.eapol
             })
         {
             continue;
@@ -493,6 +496,7 @@ pub fn extract_handshakes(records: &[PacketRecord]) -> Vec<Handshake> {
                         && existing.key_nonce == candidate.key_nonce
                         && existing.key_mic == candidate.key_mic
                         && existing.key_length == candidate.key_length
+                        && existing.eapol == candidate.eapol
                 });
                 if !duplicate && candidates.len() < 8 {
                     candidates.push(candidate);
