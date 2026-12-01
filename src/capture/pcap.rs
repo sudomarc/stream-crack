@@ -95,7 +95,7 @@ impl<R: Read + Seek> PcapStream<R> {
             packet_index: 0,
             packet_limit,
             diagnostics: Vec::new(),
-            diagnostic_limit: (limits.max_memory / 256).min(4_096),
+            diagnostic_limit: (limits.max_memory / 2_048).min(4_096),
         })
     }
 
