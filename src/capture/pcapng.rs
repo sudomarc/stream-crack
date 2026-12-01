@@ -101,7 +101,13 @@ impl<R: Read + Seek> PcapngStream<R> {
         let position = self.inner.stream_position().map_err(Error::Io)?;
         let saved_order = self.order;
         let saved_section_remaining = self.section_remaining;
-        let saved_interfaces = self.interfaces.clone();
+        let mut saved_interfaces = Vec::new();
+        saved_interfaces
+            .try_reserve_exact(self.interfaces.len())
+            .map_err(|err| Error::LimitExceeded {
+                message: format!("unable to snapshot PCAPNG interfaces: {err}"),
+            })?;
+        saved_interfaces.extend_from_slice(&self.interfaces);
         let saved_packet_index = self.packet_index;
         let saved_diagnostic_len = self.diagnostics.len();
 
@@ -361,7 +367,7 @@ fn read_section_header<R: Read + ?Sized>(
 
     // The BOM determines the byte order of the SHB total-length field.
     let total = read_u32(&header[4..8], order);
-    validate_block_total(0x0A0D_0D0D, total, block_limit)?;
+    validate_block_total(0x0A0D_0D0A, total, block_limit)?;
     if total < SHB_LEN {
         return Err(Error::MalformedCapture {
             message: format!("Section Header Block length {total} is smaller than {SHB_LEN}"),
@@ -399,7 +405,7 @@ fn read_section_header<R: Read + ?Sized>(
         u64::from(total - SHB_LEN),
         "Section Header Block options",
     )?;
-    read_trailer(inner, total, 0x0A0D_0D0D, order)?;
+    read_trailer(inner, total, 0x0A0D_0D0A, order)?;
     Ok((order, section_remaining))
 }
 
