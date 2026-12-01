@@ -292,7 +292,7 @@ fn run_crack(
     eprint!("PREPARING | reading capture and locating handshakes...");
     let _ = std::io::stderr().flush();
 
-    let monitor_started = started.clone();
+    let monitor_started = started;
     let monitor_started_testing = Arc::clone(&started_testing);
     let monitor_displayed_tested = Arc::clone(&displayed_tested);
     let monitor_last_progress_ms = Arc::clone(&last_progress_ms);
@@ -344,7 +344,7 @@ fn run_crack(
         .map_err(Error::Io)?;
 
     let callback_interrupted = Arc::clone(&interrupted);
-    let callback_started = started.clone();
+    let callback_started = started;
     let callback_started_testing = Arc::clone(&started_testing);
     let callback_displayed_tested = Arc::clone(&displayed_tested);
     let callback_last_progress_ms = Arc::clone(&last_progress_ms);
@@ -375,5 +375,5 @@ fn run_crack(
     eprintln!();
     eprintln!("elapsed: {}", format_elapsed(started.elapsed()));
 
-    Ok(outcome_result?)
+    outcome_result
 }
