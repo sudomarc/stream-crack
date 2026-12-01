@@ -81,8 +81,8 @@ fn main() {
     let min = timings[0];
     let max = timings[ROUNDS - 1];
     let candidates_per_second = CANDIDATES as f64 / median.as_secs_f64().max(f64::EPSILON);
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |count| count.get().min(32).min(CANDIDATES));
+    let workers =
+        std::thread::available_parallelism().map_or(1, |count| count.get().min(32).min(CANDIDATES));
     println!(
         "wpa2_verify candidates_per_run={CANDIDATES} rounds={ROUNDS} workers={workers} median_ms={:.3} median_candidates_per_second={candidates_per_second:.1} min_ms={:.3} max_ms={:.3}",
         median.as_secs_f64() * 1000.0,
