@@ -551,23 +551,49 @@ mod tests {
     }
 
     fn eapol_key_message(nonce: &[u8; 32], mic: &[u8; 16], key_info: u16) -> Vec<u8> {
+        eapol_key_message_with_replay(nonce, mic, key_info, [0; 8])
+    }
+
+    fn eapol_key_message_with_replay(
+        nonce: &[u8; 32],
+        mic: &[u8; 16],
+        key_info: u16,
+        replay_counter: [u8; 8],
+    ) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(2); // RSN descriptor
-        body.extend_from_slice(&key_info.to_be_bytes()); // key_info
-        body.extend_from_slice(&0u16.to_le_bytes()); // key_length
-        body.extend_from_slice(&0u64.to_le_bytes()); // replay counter
-        body.extend_from_slice(nonce); // key_nonce
+        body.extend_from_slice(&key_info.to_be_bytes());
+        body.extend_from_slice(&16u16.to_be_bytes()); // WPA2 pairwise key length
+        body.extend_from_slice(&replay_counter);
+        body.extend_from_slice(nonce);
         body.extend_from_slice(&[0u8; 16]); // key_iv
         body.extend_from_slice(&[0u8; 8]); // key_index
         body.extend_from_slice(&[0u8; 8]); // key_id
-        body.extend_from_slice(mic); // key_mic @ body offset 77
-        body.extend_from_slice(&0u16.to_be_bytes()); // key_data_length = 0
+        body.extend_from_slice(mic); // key_mic at body offset 77
+        body.extend_from_slice(&0u16.to_be_bytes()); // key_data_length
         let mut eapol = Vec::new();
         eapol.push(2); // version
         eapol.push(3); // EAPOL-Key
         eapol.extend_from_slice(&(body.len() as u16).to_be_bytes());
         eapol.extend_from_slice(&body);
         eapol
+    }
+
+    fn beacon_frame(bssid: &[u8; 6], ssid: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&[0x80, 0x00]); // management beacon
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame.extend_from_slice(&[0xFF; 6]);
+        frame.extend_from_slice(bssid);
+        frame.extend_from_slice(bssid);
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame.extend_from_slice(&0u64.to_le_bytes());
+        frame.extend_from_slice(&100u16.to_le_bytes());
+        frame.extend_from_slice(&0x0411u16.to_le_bytes());
+        frame.push(0); // SSID element
+        frame.push(ssid.len() as u8);
+        frame.extend_from_slice(ssid);
+        frame
     }
 
     #[test]
@@ -585,6 +611,8 @@ mod tests {
         assert!((cand.mac_a == a2 && cand.mac_b == a3) || (cand.mac_a == a3 && cand.mac_b == a2));
         assert_eq!(cand.key_nonce, Some(nonce));
         assert_eq!(cand.key_mic, Some(mic));
+        assert_eq!(cand.key_length, 16);
+        assert_eq!(cand.replay_counter, [0; 8]);
         assert_eq!(cand.mic_offset, 4 + 77);
         assert_eq!(&cand.eapol, &payload[frame.len()..]);
     }
@@ -604,6 +632,8 @@ mod tests {
         assert!((cand.mac_a == a2 && cand.mac_b == a3) || (cand.mac_a == a3 && cand.mac_b == a2));
         assert_eq!(cand.key_nonce, Some(nonce));
         assert_eq!(cand.key_mic, Some(mic));
+        assert_eq!(cand.key_length, 16);
+        assert_eq!(cand.replay_counter, [0; 8]);
         assert_eq!(cand.mic_offset, 4 + 77);
     }
 
@@ -701,13 +731,26 @@ mod tests {
                 payload: p2,
                 link_type: 105,
             },
+            {
+                let beacon = beacon_frame(&a3, b"LateNet");
+                PacketRecord {
+                    index: 2,
+                    timestamp: 0,
+                    caplen: beacon.len() as u32,
+                    orig_len: beacon.len() as u32,
+                    payload: beacon,
+                    link_type: 105,
+                }
+            },
         ];
         let hs = extract_handshakes(&recs);
         assert_eq!(hs.len(), 1);
         assert_eq!(hs[0].m2.key_mic, mic);
         assert_eq!(hs[0].ap_mac, MacAddr::from_bytes(a3));
         assert_eq!(hs[0].sta_mac, MacAddr::from_bytes(a2));
-        assert_eq!(hs[0].ssid, Vec::<u8>::new());
+        assert_eq!(hs[0].ssid, b"LateNet");
+        assert_eq!(hs[0].m2.replay_counter, [0; 8]);
+        assert_eq!(hs[0].m2.key_length, 16);
     }
 
     #[test]
@@ -757,4 +800,123 @@ mod tests {
             crate::domain::wpa2::CrackResult::Success { .. }
         ));
     }
+
+    #[test]
+    fn mismatched_replay_counters_do_not_form_a_handshake() {
+        let ap = [0x02, 0, 0, 0, 0, 3];
+        let sta = [0x02, 0, 0, 0, 0, 4];
+        let mut m1 = dot11_data_frame(&ap, &sta, &ap, false);
+        m1.extend_from_slice(&eapol_key_message_with_replay(
+            &[0x11; 32],
+            &[0; 16],
+            0x008A,
+            [1; 8],
+        ));
+        let mut m2 = dot11_data_frame(&ap, &sta, &ap, false);
+        m2.extend_from_slice(&eapol_key_message_with_replay(
+            &[0x22; 32],
+            &[0x33; 16],
+            0x010A,
+            [2; 8],
+        ));
+        let beacon = beacon_frame(&ap, b"ReplayNet");
+        let records = vec![
+            packet_record(0, m1),
+            packet_record(1, m2),
+            packet_record(2, beacon),
+        ];
+        assert!(extract_handshakes(&records).is_empty());
+    }
+
+    #[test]
+    fn out_of_order_messages_and_retransmissions_are_associated_once() {
+        let ap = [0x02, 0, 0, 0, 0, 3];
+        let sta = [0x02, 0, 0, 0, 0, 4];
+        let counter = [7; 8];
+        let make = |nonce: &[u8; 32], mic: &[u8; 16], info| {
+            let mut frame = dot11_data_frame(&ap, &sta, &ap, false);
+            frame.extend_from_slice(&eapol_key_message_with_replay(
+                nonce, mic, info, counter,
+            ));
+            frame
+        };
+        let records = vec![
+            packet_record(0, make(&[0x22; 32], &[0x33; 16], 0x010A)),
+            packet_record(1, make(&[0x11; 32], &[0; 16], 0x008A)),
+            packet_record(2, make(&[0x11; 32], &[0; 16], 0x008A)),
+            packet_record(3, beacon_frame(&ap, b"ReplayNet")),
+        ];
+        let handshakes = extract_handshakes(&records);
+        assert_eq!(handshakes.len(), 1);
+        assert_eq!(handshakes[0].m2.replay_counter, counter);
+        assert_eq!(handshakes[0].a_nonce.as_bytes(), [0x11; 32]);
+        assert_eq!(handshakes[0].s_nonce.as_bytes(), [0x22; 32]);
+    }
+
+    #[test]
+    fn successive_replay_counters_produce_separate_handshakes() {
+        let ap = [0x02, 0, 0, 0, 0, 3];
+        let sta = [0x02, 0, 0, 0, 0, 4];
+        let mut records = Vec::new();
+        for (index, counter) in [[1; 8], [2; 8]].into_iter().enumerate() {
+            let mut m1 = dot11_data_frame(&ap, &sta, &ap, false);
+            m1.extend_from_slice(&eapol_key_message_with_replay(
+                &[0x10 + index as u8; 32],
+                &[0; 16],
+                0x008A,
+                counter,
+            ));
+            let mut m2 = dot11_data_frame(&ap, &sta, &ap, false);
+            m2.extend_from_slice(&eapol_key_message_with_replay(
+                &[0x20 + index as u8; 32],
+                &[0x30 + index as u8; 16],
+                0x010A,
+                counter,
+            ));
+            records.push(packet_record((index * 2) as u64, m1));
+            records.push(packet_record((index * 2 + 1) as u64, m2));
+        }
+        records.push(packet_record(4, beacon_frame(&ap, b"ReplayNet")));
+        let handshakes = extract_handshakes(&records);
+        assert_eq!(handshakes.len(), 2);
+        assert_ne!(
+            handshakes[0].m2.replay_counter,
+            handshakes[1].m2.replay_counter
+        );
+    }
+
+    #[test]
+    fn absent_ssid_does_not_produce_a_usable_handshake() {
+        let ap = [0x02, 0, 0, 0, 0, 3];
+        let sta = [0x02, 0, 0, 0, 0, 4];
+        let mut m1 = dot11_data_frame(&ap, &sta, &ap, false);
+        m1.extend_from_slice(&eapol_key_message(&[0x11; 32], &[0; 16], 0x008A));
+        let mut m2 = dot11_data_frame(&ap, &sta, &ap, false);
+        m2.extend_from_slice(&eapol_key_message(&[0x22; 32], &[0x33; 16], 0x010A));
+        let records = vec![packet_record(0, m1), packet_record(1, m2)];
+        assert!(extract_handshakes(&records).is_empty());
+    }
+
+    #[test]
+    fn inconsistent_eapol_key_data_length_is_rejected() {
+        let ap = [0x02, 0, 0, 0, 0, 3];
+        let sta = [0x02, 0, 0, 0, 0, 4];
+        let mut payload = dot11_data_frame(&ap, &sta, &ap, false);
+        payload.extend_from_slice(&eapol_key_message(&[0x11; 32], &[0x22; 16], 0x010A));
+        let data_len_offset = dot11_data_frame(&ap, &sta, &ap, false).len() + 4 + 93;
+        payload[data_len_offset..data_len_offset + 2].copy_from_slice(&1u16.to_be_bytes());
+        assert!(extract_from_packet(105, &payload).is_none());
+    }
+
+    fn packet_record(index: u64, payload: Vec<u8>) -> PacketRecord {
+        PacketRecord {
+            index,
+            timestamp: 0,
+            caplen: payload.len() as u32,
+            orig_len: payload.len() as u32,
+            payload,
+            link_type: 105,
+        }
+    }
+
 }
