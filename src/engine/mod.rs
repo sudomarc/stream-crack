@@ -31,8 +31,10 @@ pub use checkpoint::{
 pub enum CrackOutcome {
     /// Password recovered after `tested` candidates.
     Found { password: Vec<u8>, tested: u64 },
-    /// No match before the run was stopped or the cap was reached.
+    /// All candidates were exhausted without a match.
     NotFound { tested: u64 },
+    /// The candidate limit was reached while source candidates remained.
+    LimitReached { tested: u64 },
     /// Stopped early by the progress callback.
     Aborted { tested: u64 },
 }
@@ -57,6 +59,14 @@ pub trait CandidateSource {
             "candidate source cannot be rewound",
         ))
     }
+}
+
+/// Consume one source item to determine whether candidates remain beyond a
+/// configured verification limit. The item is deliberately not verified.
+fn has_remaining_candidate<S: CandidateSource + ?Sized>(
+    source: &mut S,
+) -> Result<bool, io::Error> {
+    Ok(source.next()?.is_some())
 }
 
 /// Configuration caps before anything is allocated or tested.
@@ -113,7 +123,11 @@ impl CrackEngine {
 
         loop {
             if tested >= self.config.max_candidates {
-                return Ok(CrackOutcome::NotFound { tested });
+                return if has_remaining_candidate(source)? {
+                    Ok(CrackOutcome::LimitReached { tested })
+                } else {
+                    Ok(CrackOutcome::NotFound { tested })
+                };
             }
 
             let candidate = match source.next()? {
@@ -274,11 +288,18 @@ pub enum PipelineOutcome {
         tested: u64,
         handshake_idx: usize,
     },
-    /// No match before source exhaustion or cap.
+    /// Every candidate was exhausted without a match.
     NotFound {
         tested: u64,
         handshakes_tested: usize,
     },
+    /// The verification cap was reached while candidates remained.
+    LimitReached {
+        tested: u64,
+        handshakes_tested: usize,
+    },
+    /// No usable WPA2 handshake was discovered in the capture.
+    NoHandshake,
     /// Stopped early by progress callback.
     Aborted { tested: u64 },
 }
@@ -414,10 +435,7 @@ impl Pipeline {
         }
 
         if handshakes.is_empty() {
-            return Ok(PipelineOutcome::NotFound {
-                tested: 0,
-                handshakes_tested: 0,
-            });
+            return Ok(PipelineOutcome::NoHandshake);
         }
 
         let mut tested = 0u64;
@@ -431,26 +449,25 @@ impl Pipeline {
 
             loop {
                 if tested >= self.config.max_candidates {
-                    return Ok(PipelineOutcome::NotFound {
-                        tested,
-                        handshakes_tested: handshake_idx,
-                    });
+                    if has_remaining_candidate(source).map_err(Error::Io)? {
+                        return Ok(PipelineOutcome::LimitReached {
+                            tested,
+                            handshakes_tested: handshake_idx + 1,
+                        });
+                    }
+                    break;
                 }
 
-                let batch = source
-                    .next_batch(self.config.batch_size)
-                    .map_err(Error::Io)?;
+                let remaining = self.config.max_candidates - tested;
+                let request_size = usize::try_from(remaining)
+                    .unwrap_or(usize::MAX)
+                    .min(self.config.batch_size);
+                let batch = source.next_batch(request_size).map_err(Error::Io)?;
                 if batch.is_empty() {
                     break;
                 }
 
                 for candidate in batch {
-                    if tested >= self.config.max_candidates {
-                        return Ok(PipelineOutcome::NotFound {
-                            tested,
-                            handshakes_tested: handshake_idx + 1,
-                        });
-                    }
                     if !is_valid_psk_candidate(&candidate) {
                         continue;
                     }
@@ -974,8 +991,8 @@ mod tests {
         });
         let outcome = engine.run(&handshake, &mut source, |_| true).unwrap();
         match outcome {
-            CrackOutcome::NotFound { tested } => assert_eq!(tested, 5),
-            other => panic!("expected not found at cap, got {:?}", other),
+            CrackOutcome::LimitReached { tested } => assert_eq!(tested, 5),
+            other => panic!("expected candidate limit, got {:?}", other),
         }
     }
 
@@ -992,6 +1009,32 @@ mod tests {
             CrackOutcome::Aborted { tested } => assert_eq!(tested, 1),
             other => panic!("expected aborted, got {:?}", other),
         }
+    }
+
+
+    #[test]
+    fn pipeline_reports_no_handshake_for_empty_capture() {
+        let mut pcap = Vec::new();
+        pcap.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
+        pcap.extend_from_slice(&2u16.to_le_bytes());
+        pcap.extend_from_slice(&4u16.to_le_bytes());
+        pcap.extend_from_slice(&0i32.to_le_bytes());
+        pcap.extend_from_slice(&0u32.to_le_bytes());
+        pcap.extend_from_slice(&65_535u32.to_le_bytes());
+        pcap.extend_from_slice(&105u32.to_le_bytes());
+
+        let mut reader = CaptureReader::new(
+            std::io::Cursor::new(pcap),
+            &crate::config::Limits::default(),
+        )
+        .unwrap();
+        let mut source = MaskSource::new("?d", 10).unwrap();
+        let pipeline = Pipeline::new(PipelineConfig::default());
+        let outcome = pipeline
+            .run(&mut source, &mut reader, |_| true)
+            .unwrap();
+
+        assert!(matches!(outcome, PipelineOutcome::NoHandshake));
     }
 
     #[test]
