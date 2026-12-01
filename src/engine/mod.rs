@@ -1216,7 +1216,10 @@ mod tests {
             writeln!(f, "otherbad").unwrap();
         }
         let mut source = WordlistSource::open(path.clone()).unwrap();
-        let engine = CrackEngine::new(CrackConfig::default());
+        let engine = CrackEngine::new(CrackConfig {
+            worker_count: 1,
+            ..CrackConfig::default()
+        });
         let progress_calls = AtomicU64::new(0);
         let outcome = engine
             .run(&handshake, &mut source, |tested| {
