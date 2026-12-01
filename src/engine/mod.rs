@@ -13,11 +13,14 @@ use std::fs::File;
 use std::io::{self, BufRead, Seek, SeekFrom};
 use std::mem::size_of;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
 
 use crate::capture::reader::CaptureReader;
 use crate::capture::{ExtractorConfig, StreamingExtractor};
-use crate::crypto::verify_handshake;
-use crate::domain::wpa2::{CrackResult, Handshake, PskCandidate};
+use crate::crypto::verify_handshake_password;
+use crate::domain::wpa2::Handshake;
 use crate::error::Error;
 
 mod checkpoint;
@@ -72,6 +75,128 @@ fn has_remaining_candidate<S: CandidateSource + ?Sized>(source: &mut S) -> Resul
     Ok(false)
 }
 
+#[derive(Debug)]
+enum BatchVerification {
+    Found { index: usize, completed: usize },
+    Aborted { completed: usize },
+    Exhausted { completed: usize },
+}
+
+impl BatchVerification {
+    fn completed(&self) -> usize {
+        match self {
+            Self::Found { completed, .. }
+            | Self::Aborted { completed }
+            | Self::Exhausted { completed } => *completed,
+        }
+    }
+}
+
+fn effective_worker_count(requested: usize, candidates: usize) -> usize {
+    if candidates == 0 {
+        return 0;
+    }
+    let available = thread::available_parallelism().map_or(1, |count| count.get());
+    let workers = if requested == 0 { available } else { requested };
+    workers.clamp(1, MAX_WORKERS).min(candidates)
+}
+
+/// Verify a bounded candidate batch concurrently. Results are reported as they
+/// complete; cancellation stops new scheduling and drains already in-flight work.
+fn verify_batch_parallel<F>(
+    handshake: &Handshake,
+    candidates: &[Vec<u8>],
+    requested_workers: usize,
+    mut on_failed: F,
+) -> BatchVerification
+where
+    F: FnMut(usize) -> bool,
+{
+    let workers = effective_worker_count(requested_workers, candidates.len());
+    if workers == 0 {
+        return BatchVerification::Exhausted { completed: 0 };
+    }
+
+    if workers == 1 {
+        let mut completed = 0;
+        for (index, candidate) in candidates.iter().enumerate() {
+            if verify_handshake_password(handshake, candidate) {
+                return BatchVerification::Found {
+                    index,
+                    completed: completed + 1,
+                };
+            }
+            completed += 1;
+            if !on_failed(completed) {
+                return BatchVerification::Aborted { completed };
+            }
+        }
+        return BatchVerification::Exhausted { completed };
+    }
+
+    let next = AtomicUsize::new(0);
+    let cancelled = AtomicBool::new(false);
+    let (sender, receiver) = mpsc::sync_channel::<(usize, bool)>(workers);
+
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let sender = sender.clone();
+            scope.spawn(|| {
+                loop {
+                    if cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= candidates.len() {
+                        break;
+                    }
+                    let matched = verify_handshake_password(handshake, &candidates[index]);
+                    if sender.send((index, matched)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+
+        let mut completed = 0;
+        let mut found = None;
+        let mut aborted = false;
+
+        while let Ok((index, matched)) = receiver.recv() {
+            completed += 1;
+            if matched {
+                found = Some(index);
+                cancelled.store(true, Ordering::Release);
+                break;
+            }
+            if !on_failed(completed) {
+                aborted = true;
+                cancelled.store(true, Ordering::Release);
+                break;
+            }
+        }
+
+        if found.is_some() || aborted {
+            cancelled.store(true, Ordering::Release);
+            for (index, matched) in receiver.iter() {
+                completed += 1;
+                if matched && found.is_none() {
+                    found = Some(index);
+                }
+            }
+        }
+
+        if let Some(index) = found {
+            BatchVerification::Found { index, completed }
+        } else if aborted {
+            BatchVerification::Aborted { completed }
+        } else {
+            BatchVerification::Exhausted { completed }
+        }
+    })
+}
+
 /// Configuration caps before anything is allocated or tested.
 #[derive(Debug, Clone)]
 pub struct CrackConfig {
@@ -79,6 +204,8 @@ pub struct CrackConfig {
     pub max_candidates: u64,
     /// Report progress every `progress_every` candidates tested.
     pub progress_every: u64,
+    /// Worker threads; zero selects the machine's available parallelism.
+    pub worker_count: usize,
 }
 
 impl Default for CrackConfig {
@@ -86,6 +213,7 @@ impl Default for CrackConfig {
         Self {
             max_candidates: 10_000_000,
             progress_every: 10_000,
+            worker_count: 0,
         }
     }
 }
@@ -121,9 +249,14 @@ impl CrackEngine {
                 "progress_every must be non-zero",
             ));
         }
+        if self.config.worker_count > MAX_WORKERS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "worker_count must not exceed 256",
+            ));
+        }
 
         let mut tested: u64 = 0;
-
         loop {
             if tested >= self.config.max_candidates {
                 return if has_remaining_candidate(source)? {
@@ -133,39 +266,64 @@ impl CrackEngine {
                 };
             }
 
-            let candidate = match source.next()? {
-                Some(c) => c,
-                None => return Ok(CrackOutcome::NotFound { tested }),
-            };
+            let remaining = self.config.max_candidates - tested;
+            let until_progress = self.config.progress_every - (tested % self.config.progress_every);
+            let batch_limit = usize::try_from(remaining.min(until_progress))
+                .unwrap_or(usize::MAX)
+                .min(PARALLEL_BATCH_SIZE);
+            let mut candidates = Vec::with_capacity(batch_limit);
+            let mut source_exhausted = false;
 
-            // WPA2 PSK is 8–63 printable ASCII bytes; reject out of spec
-            // before any crypto work.
-            if !is_valid_psk_candidate(&candidate) {
-                #[allow(clippy::manual_is_multiple_of)]
-                if tested % self.config.progress_every == 0 && !progress(tested) {
-                    return Ok(CrackOutcome::Aborted { tested });
+            while candidates.len() < batch_limit {
+                match source.next()? {
+                    Some(candidate) if is_valid_psk_candidate(&candidate) => {
+                        candidates.push(candidate);
+                    }
+                    Some(_) => {
+                        if tested % self.config.progress_every == 0 && !progress(tested) {
+                            return Ok(CrackOutcome::Aborted { tested });
+                        }
+                    }
+                    None => {
+                        source_exhausted = true;
+                        break;
+                    }
+                }
+            }
+
+            if candidates.is_empty() {
+                if source_exhausted {
+                    return Ok(CrackOutcome::NotFound { tested });
                 }
                 continue;
             }
 
-            let result = verify_handshake(
+            let outcome = verify_batch_parallel(
                 handshake,
-                &PskCandidate {
-                    password: candidate.clone(),
+                &candidates,
+                self.config.worker_count,
+                |completed| {
+                    let count = tested + completed as u64;
+                    count % self.config.progress_every != 0 || progress(count)
                 },
             );
-            tested += 1;
+            tested += outcome.completed() as u64;
 
-            match result {
-                CrackResult::Success { password } => {
-                    return Ok(CrackOutcome::Found { password, tested });
+            match outcome {
+                BatchVerification::Found { index, .. } => {
+                    return Ok(CrackOutcome::Found {
+                        password: candidates[index].clone(),
+                        tested,
+                    });
                 }
-                CrackResult::Failed => {}
-            }
-
-            #[allow(clippy::manual_is_multiple_of)]
-            if tested % self.config.progress_every == 0 && !progress(tested) {
-                return Ok(CrackOutcome::Aborted { tested });
+                BatchVerification::Aborted { .. } => {
+                    return Ok(CrackOutcome::Aborted { tested });
+                }
+                BatchVerification::Exhausted { .. } => {
+                    if source_exhausted {
+                        return Ok(CrackOutcome::NotFound { tested });
+                    }
+                }
             }
         }
     }
@@ -259,6 +417,8 @@ pub struct PipelineConfig {
     pub max_candidates: u64,
     /// Target batch size for verification (tuned for CPU cache).
     pub batch_size: usize,
+    /// Worker threads; zero selects the machine's available parallelism.
+    pub worker_count: usize,
     /// Maximum number of completed handshakes retained while the capture is scanned.
     pub max_handshakes: usize,
     /// Hard byte budget used to derive extractor, handshake, and batch limits.
@@ -274,6 +434,7 @@ impl Default for PipelineConfig {
         Self {
             max_candidates: 10_000_000,
             batch_size: 256,
+            worker_count: 0,
             max_handshakes: 64,
             max_memory_bytes: 256 * 1024 * 1024,
             max_packet_size: 64 * 1024,
@@ -337,6 +498,11 @@ impl Pipeline {
         if self.config.batch_size == 0 || self.config.batch_size > 4096 {
             return Err(Error::Configuration {
                 message: "pipeline batch_size must be between 1 and 4096".to_string(),
+            });
+        }
+        if self.config.worker_count > MAX_WORKERS {
+            return Err(Error::Configuration {
+                message: "pipeline worker_count must not exceed 256".to_string(),
             });
         }
         if self.config.max_handshakes == 0 || self.config.max_handshakes > 512 {
@@ -490,40 +656,57 @@ impl Pipeline {
                     break;
                 }
 
-                for candidate in batch {
-                    // Check cancellation before each verification, including
-                    // when a signal arrives while a batch is being generated.
+                let mut batch_iter = batch.into_iter();
+                loop {
+                    // Check cancellation before each bounded verification chunk.
                     if !progress(progress_snapshot(tested, batches_completed, handshake_idx)) {
                         return Ok(PipelineOutcome::Aborted { tested });
                     }
-                    if !is_valid_psk_candidate(&candidate) {
-                        continue;
+
+                    let mut candidates = Vec::with_capacity(PARALLEL_BATCH_SIZE);
+                    while candidates.len() < PARALLEL_BATCH_SIZE {
+                        let Some(candidate) = batch_iter.next() else {
+                            break;
+                        };
+                        if is_valid_psk_candidate(&candidate) {
+                            candidates.push(candidate);
+                        }
+                    }
+                    if candidates.is_empty() {
+                        break;
                     }
 
-                    let result = verify_handshake(
+                    let outcome = verify_batch_parallel(
                         handshake,
-                        &PskCandidate {
-                            password: candidate.clone(),
+                        &candidates,
+                        self.config.worker_count,
+                        |completed| {
+                            progress(progress_snapshot(
+                                tested + completed as u64,
+                                batches_completed,
+                                handshake_idx,
+                            ))
                         },
                     );
-                    tested += 1;
-                    if !current_handshake_tested {
+                    let completed = outcome.completed() as u64;
+                    tested += completed;
+                    if completed > 0 && !current_handshake_tested {
                         handshakes_tested += 1;
                         current_handshake_tested = true;
                     }
 
-                    if let CrackResult::Success { password } = result {
-                        return Ok(PipelineOutcome::Found {
-                            password,
-                            tested,
-                            handshake_idx,
-                        });
-                    }
-
-                    // Report after every completed candidate so the CLI can
-                    // refresh on a clock, independent of the source batch size.
-                    if !progress(progress_snapshot(tested, batches_completed, handshake_idx)) {
-                        return Ok(PipelineOutcome::Aborted { tested });
+                    match outcome {
+                        BatchVerification::Found { index, .. } => {
+                            return Ok(PipelineOutcome::Found {
+                                password: candidates[index].clone(),
+                                tested,
+                                handshake_idx,
+                            });
+                        }
+                        BatchVerification::Aborted { .. } => {
+                            return Ok(PipelineOutcome::Aborted { tested });
+                        }
+                        BatchVerification::Exhausted { .. } => {}
                     }
                 }
 
@@ -568,6 +751,8 @@ pub struct WordlistSource {
 }
 
 const MAX_PASSWORD_LEN: usize = 63;
+const PARALLEL_BATCH_SIZE: usize = 128;
+const MAX_WORKERS: usize = 256;
 
 /// Read one candidate line while retaining at most 64 bytes, even when the
 /// input contains an attacker-controlled line with no newline delimiter.
