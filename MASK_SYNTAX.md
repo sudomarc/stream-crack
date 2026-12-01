@@ -20,4 +20,8 @@ The readable charset source streams candidates and is bounded by the pipeline's 
 
 ## Result reporting
 
+During verification, progress refreshes once per second with the tested-candidate count, recent throughput, and elapsed time. If no candidate completes for five seconds, the display says `NO RECENT PROGRESS`; this reports an idle interval, not proof of a deadlock.
+
+Press `Ctrl+C` to request a controlled stop. The in-flight candidate verification is allowed to finish, then no further candidate is tested and the CLI reports `RESULT: ABORTED`.
+
 At completion, the CLI prints an explicit final status: password found, candidates exhausted without a match, candidate limit reached (incomplete search), no usable handshake found, or aborted. A limit-reached result is not reported as an exhaustive failure.
