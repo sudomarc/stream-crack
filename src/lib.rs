@@ -9,6 +9,8 @@
 
 pub mod app;
 pub mod capture;
+#[path = "engine/charset.rs"]
+pub mod charset;
 pub mod cli;
 pub mod config;
 pub mod crypto;
@@ -23,6 +25,7 @@ pub use capture::PacketRecord;
 pub use capture::extract_beacon_bssid_ssid;
 pub use capture::extract_from_packet;
 pub use capture::extract_handshakes;
+pub use charset::{CharsetSource, CharsetSpec};
 pub use cli::Cli;
 pub use config::{Config, Limits};
 
