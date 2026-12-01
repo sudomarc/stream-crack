@@ -521,8 +521,8 @@ fn extractor_pair_limit_enforced_in_pipeline() {
 #[test]
 fn checkpoint_resume_integration() {
     use streamcrack::engine::{
-        compute_config_hash, Checkpoint, CheckpointManager, CheckpointState,
-        ExtractorCheckpointState, SourcePosition,
+        Checkpoint, CheckpointManager, CheckpointState, ExtractorCheckpointState, SourcePosition,
+        compute_config_hash,
     };
 
     let dir = env::temp_dir().join(format!("checkpoint-int-{}", std::process::id()));

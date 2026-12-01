@@ -22,8 +22,8 @@ use crate::error::Error;
 
 mod checkpoint;
 pub use checkpoint::{
-    compute_config_hash, Checkpoint, CheckpointManager, CheckpointState, ExtractorCheckpointState,
-    SourcePosition,
+    Checkpoint, CheckpointManager, CheckpointState, ExtractorCheckpointState, SourcePosition,
+    compute_config_hash,
 };
 
 /// Result of a cracking run.
@@ -39,8 +39,7 @@ pub enum CrackOutcome {
 
 /// A WPA2 passphrase is 8–63 printable ASCII bytes.
 fn is_valid_psk_candidate(candidate: &[u8]) -> bool {
-    (8..=63).contains(&candidate.len())
-        && candidate.iter().all(|byte| (0x20..=0x7e).contains(byte))
+    (8..=63).contains(&candidate.len()) && candidate.iter().all(|byte| (0x20..=0x7e).contains(byte))
 }
 
 /// One candidate password produced by a source.

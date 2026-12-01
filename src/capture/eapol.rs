@@ -230,16 +230,12 @@ pub struct EapolCandidate {
 impl EapolCandidate {
     /// True for a pairwise M1 (ACK set, MIC clear).
     pub fn is_message1(&self) -> bool {
-        self.key_info & 0x0008 != 0
-            && self.key_info & 0x0020 != 0
-            && self.key_info & 0x0040 == 0
+        self.key_info & 0x0008 != 0 && self.key_info & 0x0020 != 0 && self.key_info & 0x0040 == 0
     }
 
     /// True for a pairwise M2 (ACK clear, MIC set).
     pub fn is_message2(&self) -> bool {
-        self.key_info & 0x0008 != 0
-            && self.key_info & 0x0020 == 0
-            && self.key_info & 0x0040 != 0
+        self.key_info & 0x0008 != 0 && self.key_info & 0x0020 == 0 && self.key_info & 0x0040 != 0
     }
 }
 
@@ -391,8 +387,7 @@ pub fn extract_handshakes(records: &[PacketRecord]) -> Vec<Handshake> {
         ) else {
             continue;
         };
-        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) =
-            (m1.key_nonce, m2.key_mic, m2.key_nonce)
+        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) = (m1.key_nonce, m2.key_mic, m2.key_nonce)
         else {
             continue;
         };

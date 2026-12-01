@@ -142,13 +142,22 @@ impl StreamingExtractor {
                 .saturating_add(std::mem::size_of::<PairState>())
                 .saturating_add(candidate_bytes)
         });
-        let ssid_bytes = self.ssids.values().fold(0usize, |total, ssid| {
-            total.saturating_add(ssid.capacity())
-        });
+        let ssid_bytes = self
+            .ssids
+            .values()
+            .fold(0usize, |total, ssid| total.saturating_add(ssid.capacity()));
         pair_bytes
             .saturating_add(ssid_bytes)
-            .saturating_add(self.pairs.capacity().saturating_mul(std::mem::size_of::<([u8; 6], [u8; 6])>()))
-            .saturating_add(self.ssids.capacity().saturating_mul(std::mem::size_of::<[u8; 6]>()))
+            .saturating_add(
+                self.pairs
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<([u8; 6], [u8; 6])>()),
+            )
+            .saturating_add(
+                self.ssids
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<[u8; 6]>()),
+            )
     }
 
     fn evict_lru_pair(&mut self) {
@@ -167,13 +176,18 @@ impl StreamingExtractor {
         };
 
         let (Some(m1), Some(m2)) = (
-            state.candidates.iter().find(|candidate| candidate.is_message1()),
-            state.candidates.iter().find(|candidate| candidate.is_message2()),
+            state
+                .candidates
+                .iter()
+                .find(|candidate| candidate.is_message1()),
+            state
+                .candidates
+                .iter()
+                .find(|candidate| candidate.is_message2()),
         ) else {
             return Ok(None);
         };
-        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) =
-            (m1.key_nonce, m2.key_mic, m2.key_nonce)
+        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) = (m1.key_nonce, m2.key_mic, m2.key_nonce)
         else {
             return Ok(None);
         };
