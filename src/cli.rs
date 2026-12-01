@@ -95,30 +95,62 @@ impl Cli {
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "-o" | "--output" => output = Some(PathBuf::from(take_value(&mut args, "--output")?)),
+                "-o" | "--output" => {
+                    output = Some(PathBuf::from(take_value(&mut args, "--output")?))
+                }
                 s if s.starts_with("--output=") => output = Some(PathBuf::from(&s[9..])),
-                "--max-file-size" => max_file_size = Some(parse_size(&take_value(&mut args, "--max-file-size")?)?),
-                s if s.starts_with("--max-file-size=") => max_file_size = Some(parse_size(&s[16..])?),
-                "--max-memory" => max_memory = Some(parse_size(&take_value(&mut args, "--max-memory")?)? as usize),
-                s if s.starts_with("--max-memory=") => max_memory = Some(parse_size(&s[13..])? as usize),
-                "-h" | "--help" => { print!("{USAGE}"); std::process::exit(0); }
-                "--help-mask" => { print!("{MASK_HELP}"); std::process::exit(0); }
-                "-V" | "--version" => { println!("streamcrack {VERSION}"); std::process::exit(0); }
+                "--max-file-size" => {
+                    max_file_size = Some(parse_size(&take_value(&mut args, "--max-file-size")?)?)
+                }
+                s if s.starts_with("--max-file-size=") => {
+                    max_file_size = Some(parse_size(&s[16..])?)
+                }
+                "--max-memory" => {
+                    max_memory =
+                        Some(parse_size(&take_value(&mut args, "--max-memory")?)? as usize)
+                }
+                s if s.starts_with("--max-memory=") => {
+                    max_memory = Some(parse_size(&s[13..])? as usize)
+                }
+                "-h" | "--help" => {
+                    print!("{USAGE}");
+                    std::process::exit(0);
+                }
+                "--help-mask" => {
+                    print!("{MASK_HELP}");
+                    std::process::exit(0);
+                }
+                "-V" | "--version" => {
+                    println!("streamcrack {VERSION}");
+                    std::process::exit(0);
+                }
                 "-t" | "--tui" => tui = true,
                 "-c" | "--crack" => crack = true,
-                "-w" | "--wordlist" => wordlist = Some(PathBuf::from(take_value(&mut args, "--wordlist")?)),
-                s if s.starts_with("--wordlist=") => wordlist = Some(PathBuf::from(&s[11..])),
+                "-w" | "--wordlist" => {
+                    wordlist = Some(PathBuf::from(take_value(&mut args, "--wordlist")?))
+                }
+                s if s.starts_with("--wordlist=") => {
+                    wordlist = Some(PathBuf::from(&s[11..]))
+                }
                 "-m" | "--mask" => mask = Some(take_value(&mut args, "--mask")?),
                 s if s.starts_with("--mask=") => mask = Some(s[7..].to_string()),
                 "--charset" => charset = Some(take_value(&mut args, "--charset")?),
                 s if s.starts_with("--charset=") => charset = Some(s[10..].to_string()),
                 "--length" => length = Some(take_value(&mut args, "--length")?),
                 s if s.starts_with("--length=") => length = Some(s[9..].to_string()),
-                "--mask-file" => mask_file = Some(PathBuf::from(take_value(&mut args, "--mask-file")?)),
-                s if s.starts_with("--mask-file=") => mask_file = Some(PathBuf::from(&s[12..])),
-                s if s.starts_with('-') => return Err(format!("unrecognized argument: {arg}")),
+                "--mask-file" => {
+                    mask_file = Some(PathBuf::from(take_value(&mut args, "--mask-file")?))
+                }
+                s if s.starts_with("--mask-file=") => {
+                    mask_file = Some(PathBuf::from(&s[12..]))
+                }
+                s if s.starts_with('-') => {
+                    return Err(format!("unrecognized argument: {arg}"));
+                }
                 _ => {
-                    if input.is_some() { return Err("unexpected positional argument".to_string()); }
+                    if input.is_some() {
+                        return Err("unexpected positional argument".to_string());
+                    }
                     input = Some(PathBuf::from(arg));
                 }
             }
@@ -129,36 +161,75 @@ impl Cli {
         if inline_charset && (charset.is_none() || length.is_none()) {
             return Err("--charset and --length must be used together".to_string());
         }
-        let source_count = usize::from(wordlist.is_some())
-            + usize::from(mask.is_some())
-            + usize::from(mask_file.is_some())
-            + usize::from(inline_charset);
+        let source_count = [
+            wordlist.is_some(),
+            mask.is_some(),
+            mask_file.is_some(),
+            inline_charset,
+        ]
+        .into_iter()
+        .filter(|enabled| *enabled)
+        .count();
+
         if crack && source_count != 1 {
-            return Err("--crack requires exactly one source: --wordlist, --mask, --mask-file, or --charset with --length".to_string());
+            return Err(
+                "--crack requires exactly one source: --wordlist, --mask, --mask-file, or --charset with --length"
+                    .to_string(),
+            );
         }
         if !crack && source_count != 0 {
             return Err("candidate source options require --crack".to_string());
         }
 
-        Ok(Self { input, output, max_file_size, max_memory, tui, crack, wordlist, mask, charset, length, mask_file })
+        Ok(Self {
+            input,
+            output,
+            max_file_size,
+            max_memory,
+            tui,
+            crack,
+            wordlist,
+            mask,
+            charset,
+            length,
+            mask_file,
+        })
     }
 
     pub fn into_config(self) -> Config {
         let mut limits = Limits::default();
-        if let Some(max_file_size) = self.max_file_size { limits.max_file_size = max_file_size; }
-        if let Some(max_memory) = self.max_memory { limits.max_memory = max_memory; }
-        Config { input: self.input, output: self.output, limits }
+        if let Some(max_file_size) = self.max_file_size {
+            limits.max_file_size = max_file_size;
+        }
+        if let Some(max_memory) = self.max_memory {
+            limits.max_memory = max_memory;
+        }
+        Config {
+            input: self.input,
+            output: self.output,
+            limits,
+        }
     }
 }
 
-fn take_value<I: Iterator<Item = String>>(args: &mut std::iter::Peekable<I>, flag: &str) -> Result<String, String> {
-    args.next().map(|value| {
-        if value.starts_with('-') { Err(format!("{flag} requires a value")) } else { Ok(value) }
-    }).unwrap_or_else(|| Err(format!("{flag} requires a value")))
+fn take_value<I: Iterator<Item = String>>(
+    args: &mut std::iter::Peekable<I>,
+    flag: &str,
+) -> Result<String, String> {
+    args.next()
+        .map(|value| {
+            if value.starts_with('-') {
+                Err(format!("{flag} requires a value"))
+            } else {
+                Ok(value)
+            }
+        })
+        .unwrap_or_else(|| Err(format!("{flag} requires a value")))
 }
 
 fn parse_size(text: &str) -> Result<u64, String> {
-    text.parse::<u64>().map_err(|_| format!("invalid byte count: {text}"))
+    text.parse::<u64>()
+        .map_err(|_| format!("invalid byte count: {text}"))
 }
 
 #[cfg(test)]
@@ -172,31 +243,68 @@ mod tests {
 
     #[test]
     fn parsing_accepts_input_and_flags() {
-        let cli = Cli::parse_from(vec!["capture.pcap".into(), "-o".into(), "report.json".into()]).unwrap();
+        let cli = Cli::parse_from(vec![
+            "capture.pcap".into(),
+            "-o".into(),
+            "report.json".into(),
+        ])
+        .unwrap();
         assert_eq!(cli.input, PathBuf::from("capture.pcap"));
         assert_eq!(cli.output, Some(PathBuf::from("report.json")));
     }
 
     #[test]
     fn parsing_accepts_equals_form() {
-        let cli = Cli::parse_from(vec!["capture.pcap".into(), "--max-file-size=2048".into()]).unwrap();
+        let cli = Cli::parse_from(vec![
+            "capture.pcap".into(),
+            "--max-file-size=2048".into(),
+        ])
+        .unwrap();
         assert_eq!(cli.max_file_size, Some(2048));
     }
 
     #[test]
     fn parsing_accepts_both_readable_mask_inputs() {
-        let inline = Cli::parse_from(vec!["capture.pcap".into(), "-c".into(), "--charset".into(), "[a-z,0-9]".into(), "--length".into(), "8-12".into()]).unwrap();
+        let inline = Cli::parse_from(vec![
+            "capture.pcap".into(),
+            "-c".into(),
+            "--charset".into(),
+            "[a-z,0-9]".into(),
+            "--length".into(),
+            "8-12".into(),
+        ])
+        .unwrap();
         assert_eq!(inline.charset.as_deref(), Some("[a-z,0-9]"));
         assert_eq!(inline.length.as_deref(), Some("8-12"));
 
-        let file = Cli::parse_from(vec!["capture.pcap".into(), "-c".into(), "--mask-file".into(), "password.mask".into()]).unwrap();
+        let file = Cli::parse_from(vec![
+            "capture.pcap".into(),
+            "-c".into(),
+            "--mask-file".into(),
+            "password.mask".into(),
+        ])
+        .unwrap();
         assert_eq!(file.mask_file, Some(PathBuf::from("password.mask")));
     }
 
     #[test]
     fn parsing_rejects_incomplete_or_conflicting_mask_options() {
-        assert!(Cli::parse_from(vec!["capture.pcap".into(), "-c".into(), "--charset".into(), "[a-z]".into()]).is_err());
-        assert!(Cli::parse_from(vec!["capture.pcap".into(), "-c".into(), "--mask".into(), "?d".into(), "--wordlist".into(), "words.txt".into()]).is_err());
+        assert!(Cli::parse_from(vec![
+            "capture.pcap".into(),
+            "-c".into(),
+            "--charset".into(),
+            "[a-z]".into(),
+        ])
+        .is_err());
+        assert!(Cli::parse_from(vec![
+            "capture.pcap".into(),
+            "-c".into(),
+            "--mask".into(),
+            "?d".into(),
+            "--wordlist".into(),
+            "words.txt".into(),
+        ])
+        .is_err());
     }
 
     #[test]
