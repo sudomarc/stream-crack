@@ -1,6 +1,6 @@
 [package]
 name = "streamcrack"
-version = "1.0.3"
+version = "1.1.0"
 edition = "2024"
 description = "Offline WPA2-related capture metadata inspector and synthetic protocol laboratory"
 license = "MIT"
