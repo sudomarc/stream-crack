@@ -219,11 +219,28 @@ fn unicast_macs(a1: &[u8; 6], a2: &[u8; 6], a3: &[u8; 6]) -> Option<([u8; 6], [u
 pub struct EapolCandidate {
     pub mac_a: [u8; 6],
     pub mac_b: [u8; 6],
+    pub key_info: u16,
     pub key_nonce: Option<[u8; 32]>,
     pub key_mic: Option<[u8; 16]>,
     /// Offset of key_mic within `eapol` (verified against WPA2 fixed layout).
     pub mic_offset: usize,
     pub eapol: Vec<u8>,
+}
+
+impl EapolCandidate {
+    /// True for a pairwise M1 (ACK set, MIC clear).
+    pub fn is_message1(&self) -> bool {
+        self.key_info & 0x0008 != 0
+            && self.key_info & 0x0020 != 0
+            && self.key_info & 0x0040 == 0
+    }
+
+    /// True for a pairwise M2 (ACK clear, MIC set).
+    pub fn is_message2(&self) -> bool {
+        self.key_info & 0x0008 != 0
+            && self.key_info & 0x0020 == 0
+            && self.key_info & 0x0040 != 0
+    }
 }
 
 /// Extract at most one EAPOL-Key message from one packet payload.
@@ -244,17 +261,20 @@ pub fn extract_from_packet(link_type: u32, payload: &[u8]) -> Option<EapolCandid
     if bytes.len() < eapol_start + 4 {
         return None;
     }
-    let eapol = bytes[eapol_start..].to_vec();
-
-    // EAPOL header: version(1) type(1) length(2 BE); type 3 = EAPOL-Key.
-    if eapol[1] != 3 {
+    // EAPOL header: version(1), type(1), length(2 BE). Retain only the
+    // declared EAPOL frame; trailing packet bytes may be padding.
+    let header_end = eapol_start.checked_add(4)?;
+    let header = bytes.get(eapol_start..header_end)?;
+    if header[1] != 3 {
         return None;
     }
-    let eapol_len = u16::from_be_bytes([eapol[2], eapol[3]]) as usize;
-    if eapol_len == 0 || eapol_len > eapol.len() - 4 {
+    let eapol_len = u16::from_be_bytes([header[2], header[3]]) as usize;
+    if eapol_len == 0 {
         return None;
     }
-    let body = &eapol[4..4 + eapol_len];
+    let eapol_end = header_end.checked_add(eapol_len)?;
+    let eapol = bytes.get(eapol_start..eapol_end)?.to_vec();
+    let body = &eapol[4..];
 
     // WPA2 RSN EAPOL-Key fixed layout:
     // type(1) key_info(2) key_length(2) replay_counter(8) key_nonce(32)
@@ -267,6 +287,7 @@ pub fn extract_from_packet(link_type: u32, payload: &[u8]) -> Option<EapolCandid
         return None; // only WPA2/RSN
     }
 
+    let key_info = u16::from_be_bytes([body[1], body[2]]);
     let key_nonce = body[13..45].try_into().ok();
     let key_mic = body[77..93].try_into().ok();
     let mic_offset_in_eapol = 4 + 77usize;
@@ -276,6 +297,7 @@ pub fn extract_from_packet(link_type: u32, payload: &[u8]) -> Option<EapolCandid
     Some(EapolCandidate {
         mac_a,
         mac_b,
+        key_info,
         key_nonce,
         key_mic,
         mic_offset: mic_offset_in_eapol,
@@ -338,7 +360,9 @@ pub fn extract_handshakes(records: &[PacketRecord]) -> Vec<Handshake> {
     let mut ssids: HashMap<[u8; 6], Vec<u8>> = HashMap::new();
     for rec in records {
         if let Some((bssid, ssid)) = extract_beacon_bssid_ssid(rec.link_type, &rec.payload) {
-            ssids.entry(bssid).or_insert(ssid);
+            if ssids.len() < 1024 || ssids.contains_key(&bssid) {
+                ssids.entry(bssid).or_insert(ssid);
+            }
         }
     }
 
@@ -350,17 +374,25 @@ pub fn extract_handshakes(records: &[PacketRecord]) -> Vec<Handshake> {
             } else {
                 (cand.mac_b, cand.mac_a)
             };
-            by_pair.entry(pair).or_default().push(cand);
+            if by_pair.len() < 1024 || by_pair.contains_key(&pair) {
+                let candidates = by_pair.entry(pair).or_default();
+                if candidates.len() < 8 {
+                    candidates.push(cand);
+                }
+            }
         }
     }
 
     let mut out = Vec::new();
     for ((mac_a, mac_b), cands) in by_pair {
-        if cands.len() < 2 {
+        let (Some(m1), Some(m2)) = (
+            cands.iter().find(|candidate| candidate.is_message1()),
+            cands.iter().find(|candidate| candidate.is_message2()),
+        ) else {
             continue;
-        }
+        };
         let (Some(nonce_a), Some(mic_b), Some(nonce_b)) =
-            (cands[0].key_nonce, cands[1].key_mic, cands[1].key_nonce)
+            (m1.key_nonce, m2.key_mic, m2.key_nonce)
         else {
             continue;
         };
@@ -371,13 +403,13 @@ pub fn extract_handshakes(records: &[PacketRecord]) -> Vec<Handshake> {
             .unwrap_or_default();
         let m2 = EapolFrame {
             descriptor_type: 2,
-            key_info: 0,
+            key_info: m2.key_info,
             key_length: 0,
             replay_counter: [0; 8],
             key_nonce: Nonce::from_bytes(nonce_b),
             key_mic: mic_b,
-            mic_offset_within_raw: cands[1].mic_offset,
-            raw: cands[1].eapol.clone(),
+            mic_offset_within_raw: m2.mic_offset,
+            raw: m2.eapol.clone(),
         };
         out.push(Handshake {
             ssid,
@@ -425,10 +457,10 @@ mod tests {
         out
     }
 
-    fn eapol_key_m2(nonce: &[u8; 32], mic: &[u8; 16]) -> Vec<u8> {
+    fn eapol_key_message(nonce: &[u8; 32], mic: &[u8; 16], key_info: u16) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(2); // RSN descriptor
-        body.extend_from_slice(&0u16.to_le_bytes()); // key_info
+        body.extend_from_slice(&key_info.to_be_bytes()); // key_info
         body.extend_from_slice(&0u16.to_le_bytes()); // key_length
         body.extend_from_slice(&0u64.to_le_bytes()); // replay counter
         body.extend_from_slice(nonce); // key_nonce
@@ -454,7 +486,7 @@ mod tests {
         let mic = [0x6Bu8; 16];
         let frame = dot11_data_frame(&a1, &a2, &a3, false);
         let mut payload = frame.clone();
-        payload.extend_from_slice(&eapol_key_m2(&nonce, &mic));
+        payload.extend_from_slice(&eapol_key_message(&nonce, &mic, 0x004A));
 
         let cand = extract_from_packet(105, &payload).expect("raw 802.11 EAPOL extracted");
         assert!((cand.mac_a == a2 && cand.mac_b == a3) || (cand.mac_a == a3 && cand.mac_b == a2));
@@ -473,7 +505,7 @@ mod tests {
         let mic = [0x7Du8; 16];
         let dot11 = dot11_data_frame(&a1, &a2, &a3, true);
         let mut payload = radiotap(0x00000004, &dot11);
-        payload.extend_from_slice(&eapol_key_m2(&nonce, &mic));
+        payload.extend_from_slice(&eapol_key_message(&nonce, &mic, 0x004A));
 
         let cand = extract_from_packet(127, &payload).expect("radiotap EAPOL extracted");
         assert!((cand.mac_a == a2 && cand.mac_b == a3) || (cand.mac_a == a3 && cand.mac_b == a2));
@@ -552,10 +584,10 @@ mod tests {
         let a3 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
         let nonce = [0x5Au8; 32];
         let mic = [0x6Bu8; 16];
-        let m2 = eapol_key_m2(&nonce, &mic);
+        let m2 = eapol_key_message(&nonce, &mic, 0x004A);
 
         let mut p1 = dot11_data_frame(&a1, &a2, &a3, false);
-        p1.extend_from_slice(&eapol_key_m2(&[0x11u8; 32], &[0x22u8; 16]));
+        p1.extend_from_slice(&eapol_key_message(&[0x11u8; 32], &[0x22u8; 16], 0x002A));
         let mut p2 = dot11_data_frame(&a1, &a2, &a3, false);
         p2.extend_from_slice(&m2);
 

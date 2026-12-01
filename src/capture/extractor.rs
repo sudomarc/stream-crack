@@ -22,8 +22,8 @@ pub struct ExtractorConfig {
 impl Default for ExtractorConfig {
     fn default() -> Self {
         Self {
-            max_concurrent_pairs: 1024,
-            max_candidates_per_pair: 2,
+            max_concurrent_pairs: 128,
+            max_candidates_per_pair: 4,
         }
     }
 }
@@ -46,7 +46,11 @@ pub struct StreamingExtractor {
 
 impl StreamingExtractor {
     /// Create a new extractor with the given configuration.
-    pub fn new(config: ExtractorConfig) -> Self {
+    pub fn new(mut config: ExtractorConfig) -> Self {
+        // Bound caller-supplied configuration and retain enough EAPOL messages
+        // to tolerate a small number of retransmissions before M1/M2 arrive.
+        config.max_concurrent_pairs = config.max_concurrent_pairs.clamp(1, 512);
+        config.max_candidates_per_pair = config.max_candidates_per_pair.clamp(4, 8);
         Self {
             config,
             ssids: HashMap::new(),
@@ -64,7 +68,11 @@ impl StreamingExtractor {
         if let Some((bssid, ssid)) =
             crate::capture::extract_beacon_bssid_ssid(record.link_type, &record.payload)
         {
-            self.ssids.entry(bssid).or_insert(ssid);
+            if self.ssids.len() < self.config.max_concurrent_pairs
+                || self.ssids.contains_key(&bssid)
+            {
+                self.ssids.entry(bssid).or_insert(ssid);
+            }
         }
 
         // Extract EAPOL candidate
@@ -123,6 +131,26 @@ impl StreamingExtractor {
         self.emitted_count
     }
 
+    /// Approximate bytes retained by extractor-owned maps and EAPOL buffers.
+    pub fn estimated_buffered_bytes(&self) -> usize {
+        let pair_bytes = self.pairs.values().fold(0usize, |total, state| {
+            let candidate_bytes = state.candidates.iter().fold(0usize, |sum, candidate| {
+                sum.saturating_add(std::mem::size_of::<EapolCandidate>())
+                    .saturating_add(candidate.eapol.capacity())
+            });
+            total
+                .saturating_add(std::mem::size_of::<PairState>())
+                .saturating_add(candidate_bytes)
+        });
+        let ssid_bytes = self.ssids.values().fold(0usize, |total, ssid| {
+            total.saturating_add(ssid.capacity())
+        });
+        pair_bytes
+            .saturating_add(ssid_bytes)
+            .saturating_add(self.pairs.capacity().saturating_mul(std::mem::size_of::<([u8; 6], [u8; 6])>()))
+            .saturating_add(self.ssids.capacity().saturating_mul(std::mem::size_of::<[u8; 6]>()))
+    }
+
     fn evict_lru_pair(&mut self) {
         if let Some((&lru_pair, _)) = self.pairs.iter().min_by_key(|(_, s)| s.last_seen) {
             self.pairs.remove(&lru_pair);
@@ -138,11 +166,15 @@ impl StreamingExtractor {
             _ => return Ok(None),
         };
 
-        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) = (
-            state.candidates[0].key_nonce,
-            state.candidates[1].key_mic,
-            state.candidates[1].key_nonce,
+        let (Some(m1), Some(m2)) = (
+            state.candidates.iter().find(|candidate| candidate.is_message1()),
+            state.candidates.iter().find(|candidate| candidate.is_message2()),
         ) else {
+            return Ok(None);
+        };
+        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) =
+            (m1.key_nonce, m2.key_mic, m2.key_nonce)
+        else {
             return Ok(None);
         };
 
@@ -155,13 +187,13 @@ impl StreamingExtractor {
 
         let m2 = EapolFrame {
             descriptor_type: 2,
-            key_info: 0,
+            key_info: m2.key_info,
             key_length: 0,
             replay_counter: [0; 8],
             key_nonce: Nonce::from_bytes(nonce_b),
             key_mic: mic_b,
-            mic_offset_within_raw: state.candidates[1].mic_offset,
-            raw: state.candidates[1].eapol.clone(),
+            mic_offset_within_raw: m2.mic_offset,
+            raw: m2.eapol.clone(),
         };
 
         let handshake = Handshake {
@@ -202,10 +234,10 @@ mod tests {
         out
     }
 
-    fn eapol_key_m2(nonce: &[u8; 32], mic: &[u8; 16]) -> Vec<u8> {
+    fn eapol_key_message(nonce: &[u8; 32], mic: &[u8; 16], key_info: u16) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(2);
-        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&key_info.to_be_bytes());
         body.extend_from_slice(&0u16.to_le_bytes());
         body.extend_from_slice(&0u64.to_le_bytes());
         body.extend_from_slice(nonce);
@@ -235,7 +267,7 @@ mod tests {
 
         // First EAPOL (message 1)
         let mut p1 = dot11_data_frame(&a1, &a2, &a3, false);
-        p1.extend_from_slice(&eapol_key_m2(&nonce1, &[0x00u8; 16]));
+        p1.extend_from_slice(&eapol_key_message(&nonce1, &[0x00u8; 16], 0x002A));
         let rec1 = PacketRecord {
             index: 0,
             timestamp: 0,
@@ -250,7 +282,7 @@ mod tests {
 
         // Second EAPOL (message 2) - should emit handshake
         let mut p2 = dot11_data_frame(&a1, &a2, &a3, false);
-        p2.extend_from_slice(&eapol_key_m2(&nonce2, &mic));
+        p2.extend_from_slice(&eapol_key_message(&nonce2, &mic, 0x004A));
         let rec2 = PacketRecord {
             index: 1,
             timestamp: 0,
@@ -277,7 +309,7 @@ mod tests {
 
         // Only first EAPOL
         let mut p1 = dot11_data_frame(&a1, &a2, &a3, false);
-        p1.extend_from_slice(&eapol_key_m2(&nonce1, &[0x00u8; 16]));
+        p1.extend_from_slice(&eapol_key_message(&nonce1, &[0x00u8; 16], 0x002A));
         let rec1 = PacketRecord {
             index: 0,
             timestamp: 0,
@@ -309,7 +341,7 @@ mod tests {
             let bssid = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, (i * 2) as u8];
             let sta = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, (i * 2 + 1) as u8];
             let mut p = dot11_data_frame(&bssid, &sta, &bssid, false);
-            p.extend_from_slice(&eapol_key_m2(&[0x11u8; 32], &[0x00u8; 16]));
+            p.extend_from_slice(&eapol_key_message(&[0x11u8; 32], &[0x00u8; 16], 0x002A));
             let rec = PacketRecord {
                 index: i,
                 timestamp: 0,

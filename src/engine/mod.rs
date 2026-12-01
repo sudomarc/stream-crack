@@ -10,9 +10,9 @@
 //! Explicit caps bound runtime and memory.
 
 use std::fs::File;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Seek, SeekFrom};
+use std::mem::size_of;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::capture::reader::CaptureReader;
 use crate::capture::{ExtractorConfig, StreamingExtractor};
@@ -37,12 +37,27 @@ pub enum CrackOutcome {
     Aborted { tested: u64 },
 }
 
+/// A WPA2 passphrase is 8–63 printable ASCII bytes.
+fn is_valid_psk_candidate(candidate: &[u8]) -> bool {
+    (8..=63).contains(&candidate.len())
+        && candidate.iter().all(|byte| (0x20..=0x7e).contains(byte))
+}
+
 /// One candidate password produced by a source.
 pub trait CandidateSource {
     /// Next candidate, or `Ok(None)` at end of source.
     fn next(&mut self) -> Result<Option<Vec<u8>>, io::Error>;
     /// Upper-bound hint on remaining candidates (for progress bars).
     fn remaining_hint(&self) -> u64;
+
+    /// Rewind a source so the same candidates can be checked against another
+    /// handshake. Streaming sources such as stdin are not rewindable.
+    fn reset(&mut self) -> Result<(), io::Error> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "candidate source cannot be rewound",
+        ))
+    }
 }
 
 /// Configuration caps before anything is allocated or tested.
@@ -88,8 +103,14 @@ impl CrackEngine {
         S: CandidateSource + ?Sized,
         F: FnMut(u64) -> bool,
     {
+        if self.config.progress_every == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "progress_every must be non-zero",
+            ));
+        }
+
         let mut tested: u64 = 0;
-        let cancelled = AtomicBool::new(false);
 
         loop {
             if tested >= self.config.max_candidates {
@@ -103,7 +124,7 @@ impl CrackEngine {
 
             // WPA2 PSK is 8–63 printable ASCII bytes; reject out of spec
             // before any crypto work.
-            if candidate.is_empty() || candidate.len() > 63 {
+            if !is_valid_psk_candidate(&candidate) {
                 #[allow(clippy::manual_is_multiple_of)]
                 if tested % self.config.progress_every == 0 && !progress(tested) {
                     return Ok(CrackOutcome::Aborted { tested });
@@ -124,10 +145,6 @@ impl CrackEngine {
                     return Ok(CrackOutcome::Found { password, tested });
                 }
                 CrackResult::Failed => {}
-            }
-
-            if cancelled.load(Ordering::Relaxed) {
-                return Ok(CrackOutcome::Aborted { tested });
             }
 
             #[allow(clippy::manual_is_multiple_of)]
@@ -171,6 +188,10 @@ impl CandidateSource for Box<dyn CandidateSource> {
     fn remaining_hint(&self) -> u64 {
         (**self).remaining_hint()
     }
+
+    fn reset(&mut self) -> Result<(), io::Error> {
+        (**self).reset()
+    }
 }
 
 /// Implement CandidateSource for Box<dyn BatchedCandidateSource> so it works
@@ -182,6 +203,10 @@ impl CandidateSource for Box<dyn BatchedCandidateSource> {
 
     fn remaining_hint(&self) -> u64 {
         (**self).remaining_hint()
+    }
+
+    fn reset(&mut self) -> Result<(), io::Error> {
+        (**self).reset()
     }
 }
 
@@ -218,10 +243,8 @@ pub struct PipelineConfig {
     pub max_candidates: u64,
     /// Target batch size for verification (tuned for CPU cache).
     pub batch_size: usize,
-    /// Maximum batches in flight (bounds queue between stages).
-    pub max_in_flight_batches: usize,
-    /// Report progress every `progress_every` candidates tested.
-    pub progress_every: u64,
+    /// Maximum number of completed handshakes retained while the capture is scanned.
+    pub max_handshakes: usize,
     /// Extractor configuration for handshake discovery.
     pub extractor_config: ExtractorConfig,
 }
@@ -231,8 +254,7 @@ impl Default for PipelineConfig {
         Self {
             max_candidates: 10_000_000,
             batch_size: 256,
-            max_in_flight_batches: 4,
-            progress_every: 10_000,
+            max_handshakes: 64,
             extractor_config: ExtractorConfig::default(),
         }
     }
@@ -282,28 +304,48 @@ impl Pipeline {
         S: BatchedCandidateSource + ?Sized,
         F: FnMut(Progress) -> bool,
     {
+        if self.config.batch_size == 0 || self.config.batch_size > 4096 {
+            return Err(Error::Configuration {
+                message: "pipeline batch_size must be between 1 and 4096".to_string(),
+            });
+        }
+        if self.config.max_handshakes == 0 || self.config.max_handshakes > 512 {
+            return Err(Error::Configuration {
+                message: "pipeline max_handshakes must be between 1 and 512".to_string(),
+            });
+        }
         let mut extractor = StreamingExtractor::new(self.config.extractor_config.clone());
         let mut handshakes: Vec<Handshake> = Vec::new();
-        let mut current_handshake_idx = 0;
-        let mut tested: u64 = 0;
-        let mut batches_completed: u64 = 0;
-        let mut reader_exhausted = false;
 
-        // Phase 1: Stream packets and extract handshakes until we have at least one
-        // or the reader is exhausted.
-        while handshakes.is_empty() && !reader_exhausted {
-            match reader.next_packet() {
-                Ok(Some(record)) => {
-                    let hs = extractor.feed(record).map_err(Error::from)?;
-                    handshakes.extend(hs);
+        // Consume the complete capture. Retained handshakes have an explicit
+        // count limit, so a capture with many stations cannot grow this Vec
+        // without bound or cause later records to be silently skipped.
+        while let Some(record) = reader.next_packet().map_err(Error::from)? {
+            let mut discovered = extractor.feed(record).map_err(Error::from)?;
+            for handshake in discovered.drain(..) {
+                if handshakes.len() >= self.config.max_handshakes {
+                    return Err(Error::LimitExceeded {
+                        message: format!(
+                            "capture contains more than {} complete handshakes",
+                            self.config.max_handshakes
+                        ),
+                    });
                 }
-                Ok(None) => {
-                    reader_exhausted = true;
-                    let hs = extractor.finish().map_err(Error::from)?;
-                    handshakes.extend(hs);
-                }
-                Err(e) => return Err(Error::from(e)),
+                handshakes.push(handshake);
             }
+        }
+
+        let mut discovered = extractor.finish().map_err(Error::from)?;
+        for handshake in discovered.drain(..) {
+            if handshakes.len() >= self.config.max_handshakes {
+                return Err(Error::LimitExceeded {
+                    message: format!(
+                        "capture contains more than {} complete handshakes",
+                        self.config.max_handshakes
+                    ),
+                });
+            }
+            handshakes.push(handshake);
         }
 
         if handshakes.is_empty() {
@@ -313,76 +355,52 @@ impl Pipeline {
             });
         }
 
-        // Phase 2: Test candidates against handshakes sequentially
-        while current_handshake_idx < handshakes.len() {
-            // Try to extract more handshakes in background (but we don't have async,
-            // so we just check if reader has more data and extract a few more)
-            if !reader_exhausted
-                && extractor.buffered() < self.config.extractor_config.max_concurrent_pairs
-            {
-                // Extract a few more packets to discover additional handshakes
-                for _ in 0..10 {
-                    match reader.next_packet() {
-                        Ok(Some(record)) => {
-                            let hs = extractor.feed(record).map_err(Error::from)?;
-                            handshakes.extend(hs);
-                        }
-                        Ok(None) => {
-                            reader_exhausted = true;
-                            let hs = extractor.finish().map_err(Error::from)?;
-                            handshakes.extend(hs);
-                            break;
-                        }
-                        Err(e) => return Err(Error::from(e)),
-                    }
-                }
+        let mut tested = 0u64;
+        let mut batches_completed = 0u64;
+        for (handshake_idx, handshake) in handshakes.iter().enumerate() {
+            if handshake_idx > 0 {
+                // Every handshake receives the same candidate sequence. Sources
+                // that cannot rewind (for example stdin) return an explicit error.
+                source.reset().map_err(Error::Io)?;
             }
 
-            // Get handshake after potential mutation
-            let handshake = handshakes[current_handshake_idx].clone();
-            let handshake_idx = current_handshake_idx;
-            let batch_size = self.config.batch_size;
-            let max_candidates = self.config.max_candidates;
-            let progress_every = self.config.progress_every;
-
-            while tested < max_candidates {
-                let batch = source.next_batch(batch_size).map_err(Error::Io)?;
-                if batch.is_empty() {
-                    // Source exhausted
-                    if current_handshake_idx + 1 < handshakes.len() {
-                        current_handshake_idx += 1;
-                        break; // Move to next handshake
-                    }
+            loop {
+                if tested >= self.config.max_candidates {
                     return Ok(PipelineOutcome::NotFound {
                         tested,
-                        handshakes_tested: current_handshake_idx + 1,
+                        handshakes_tested: handshake_idx,
                     });
                 }
 
+                let batch = source
+                    .next_batch(self.config.batch_size)
+                    .map_err(Error::Io)?;
+                if batch.is_empty() {
+                    break;
+                }
+
                 for candidate in batch {
-                    if tested >= max_candidates {
+                    if tested >= self.config.max_candidates {
                         return Ok(PipelineOutcome::NotFound {
                             tested,
-                            handshakes_tested: current_handshake_idx + 1,
+                            handshakes_tested: handshake_idx + 1,
                         });
                     }
-
-                    // Validate candidate length before crypto
-                    if candidate.is_empty() || candidate.len() > 63 {
+                    if !is_valid_psk_candidate(&candidate) {
                         continue;
                     }
 
                     let result = verify_handshake(
-                        &handshake,
+                        handshake,
                         &PskCandidate {
                             password: candidate.clone(),
                         },
                     );
                     tested += 1;
 
-                    if matches!(result, CrackResult::Success { .. }) {
+                    if let CrackResult::Success { password } = result {
                         return Ok(PipelineOutcome::Found {
-                            password: candidate,
+                            password,
                             tested,
                             handshake_idx,
                         });
@@ -390,8 +408,6 @@ impl Pipeline {
                 }
 
                 batches_completed += 1;
-
-                // Progress callback
                 if !progress(Progress {
                     candidates_tested: tested,
                     batches_completed,
@@ -399,55 +415,37 @@ impl Pipeline {
                     current_handshake: handshake_idx,
                     estimated_memory: Self::estimate_memory(
                         &extractor,
-                        handshakes.len(),
-                        batch_size,
+                        &handshakes,
+                        self.config.batch_size,
                     ),
                 }) {
                     return Ok(PipelineOutcome::Aborted { tested });
                 }
-
-                // Progress reporting at regular intervals
-                if tested % progress_every == 0 {
-                    if !progress(Progress {
-                        candidates_tested: tested,
-                        batches_completed,
-                        handshakes_ready: handshakes.len(),
-                        current_handshake: handshake_idx,
-                        estimated_memory: Self::estimate_memory(
-                            &extractor,
-                            handshakes.len(),
-                            batch_size,
-                        ),
-                    }) {
-                        return Ok(PipelineOutcome::Aborted { tested });
-                    }
-                }
             }
-
-            if tested >= max_candidates {
-                return Ok(PipelineOutcome::NotFound {
-                    tested,
-                    handshakes_tested: current_handshake_idx + 1,
-                });
-            }
-
-            current_handshake_idx += 1;
         }
 
         Ok(PipelineOutcome::NotFound {
             tested,
-            handshakes_tested: current_handshake_idx,
+            handshakes_tested: handshakes.len(),
         })
     }
 
     fn estimate_memory(
-        _extractor: &StreamingExtractor,
-        handshakes: usize,
+        extractor: &StreamingExtractor,
+        handshakes: &[Handshake],
         batch_size: usize,
     ) -> usize {
-        // Rough estimate: extractor state + handshake objects + batch buffer
-        // Each handshake ~1KB, batch buffer ~batch_size * 64 bytes
-        64 * 1024 + handshakes * 1024 + batch_size * 64
+        let handshake_bytes = handshakes.iter().fold(0usize, |total, handshake| {
+            total
+                .saturating_add(size_of::<Handshake>())
+                .saturating_add(handshake.ssid.capacity())
+                .saturating_add(handshake.m2.raw.capacity())
+        });
+        let batch_bytes = batch_size.saturating_mul(size_of::<Vec<u8>>() + MAX_PASSWORD_LEN);
+        extractor
+            .estimated_buffered_bytes()
+            .saturating_add(handshake_bytes)
+            .saturating_add(batch_bytes)
     }
 }
 
@@ -463,6 +461,56 @@ pub struct WordlistSource {
 }
 
 const MAX_PASSWORD_LEN: usize = 63;
+
+/// Read one candidate line while retaining at most 64 bytes, even when the
+/// input contains an attacker-controlled line with no newline delimiter.
+fn read_candidate_line<R: BufRead>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
+    loop {
+        let mut line = Vec::with_capacity(MAX_PASSWORD_LEN + 1);
+        let mut too_long = false;
+        let mut saw_bytes = false;
+
+        loop {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                break;
+            }
+
+            saw_bytes = true;
+            let newline = available.iter().position(|byte| *byte == b'\n');
+            let content_len = newline.unwrap_or(available.len());
+            let consumed = content_len + usize::from(newline.is_some());
+
+            if !too_long {
+                if line.len().saturating_add(content_len) > MAX_PASSWORD_LEN + 1 {
+                    too_long = true;
+                    line.clear();
+                } else {
+                    line.extend_from_slice(&available[..content_len]);
+                }
+            }
+
+            reader.consume(consumed);
+            if newline.is_some() {
+                break;
+            }
+        }
+
+        if !saw_bytes && line.is_empty() {
+            return Ok(None);
+        }
+        if too_long {
+            continue;
+        }
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        if line.is_empty() || line.len() > MAX_PASSWORD_LEN {
+            continue;
+        }
+        return Ok(Some(line));
+    }
+}
 
 impl WordlistSource {
     pub fn open(path: PathBuf) -> io::Result<Self> {
@@ -485,29 +533,28 @@ impl CandidateSource for WordlistSource {
         if self.hit_end {
             return Ok(None);
         }
-        let mut line = String::new();
-        loop {
-            let n = self.reader.read_line(&mut line)?;
-            if n == 0 {
+        match read_candidate_line(&mut self.reader)? {
+            Some(candidate) => {
+                self.remaining_hint = self.remaining_hint.saturating_sub(1);
+                Ok(Some(candidate))
+            }
+            None => {
                 self.hit_end = true;
-                return Ok(None);
+                Ok(None)
             }
-            let trimmed = line.trim_end_matches(&['\r', '\n'][..]).to_string();
-            line.clear();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let bytes = trimmed.into_bytes();
-            if bytes.len() > MAX_PASSWORD_LEN {
-                continue; // cannot be a WPA2 PSK
-            }
-            self.remaining_hint = self.remaining_hint.saturating_sub(1);
-            return Ok(Some(bytes));
         }
     }
 
     fn remaining_hint(&self) -> u64 {
         self.remaining_hint
+    }
+
+    fn reset(&mut self) -> Result<(), io::Error> {
+        self.reader.seek(SeekFrom::Start(0))?;
+        self.hit_end = false;
+        let len = self.reader.get_ref().metadata()?.len();
+        self.remaining_hint = (len.saturating_add(15) / 16).min(u64::MAX / 2);
+        Ok(())
     }
 }
 
@@ -563,23 +610,12 @@ impl CandidateSource for StdinSource {
         if self.hit_end {
             return Ok(None);
         }
-        let mut line = String::new();
-        loop {
-            let n = io::BufRead::read_line(&mut self.stdin.lock(), &mut line)?;
-            if n == 0 {
+        match read_candidate_line(&mut self.stdin.lock())? {
+            Some(candidate) => Ok(Some(candidate)),
+            None => {
                 self.hit_end = true;
-                return Ok(None);
+                Ok(None)
             }
-            let trimmed = line.trim_end_matches(&['\r', '\n'][..]).to_string();
-            line.clear();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let bytes = trimmed.into_bytes();
-            if bytes.len() > MAX_PASSWORD_LEN {
-                continue;
-            }
-            return Ok(Some(bytes));
         }
     }
 
@@ -706,6 +742,13 @@ impl CandidateSource for MaskSource {
     fn remaining_hint(&self) -> u64 {
         self.max_total.saturating_sub(self.emitted)
     }
+
+    fn reset(&mut self) -> Result<(), io::Error> {
+        self.counters.fill(0);
+        self.done = false;
+        self.emitted = 0;
+        Ok(())
+    }
 }
 
 impl BatchedCandidateSource for MaskSource {
@@ -816,14 +859,14 @@ mod tests {
 
     #[test]
     fn engine_finds_password_in_wordlist() {
-        let (handshake, _) = handshake_for(b"secret");
+        let (handshake, _) = handshake_for(b"secret88");
         let dir = std::env::temp_dir();
         let path = dir.join(format!("wl-engine-{}.txt", std::process::id()));
         {
             let mut f = File::create(&path).unwrap();
-            writeln!(f, "aaaa").unwrap();
-            writeln!(f, "secret").unwrap();
-            writeln!(f, "zzzz").unwrap();
+            writeln!(f, "bad-pass").unwrap();
+            writeln!(f, "secret88").unwrap();
+            writeln!(f, "otherbad").unwrap();
         }
         let mut source = WordlistSource::open(path.clone()).unwrap();
         let engine = CrackEngine::new(CrackConfig::default());
@@ -836,7 +879,7 @@ mod tests {
             .unwrap();
         match outcome {
             CrackOutcome::Found { password, tested } => {
-                assert_eq!(password, b"secret");
+                assert_eq!(password, b"secret88");
                 assert!(tested <= 2);
             }
             other => panic!("expected found, got {:?}", other),
@@ -847,7 +890,7 @@ mod tests {
     #[test]
     fn engine_respects_candidate_cap() {
         let (handshake, _) = handshake_for(b"nonexistent");
-        let mut source = MaskSource::new("?d?d?d?d?d?d?d", 10_000_000).unwrap();
+        let mut source = MaskSource::new("?d?d?d?d?d?d?d?d", 100_000_000).unwrap();
         let engine = CrackEngine::new(CrackConfig {
             max_candidates: 5,
             progress_every: 1,
@@ -862,7 +905,7 @@ mod tests {
     #[test]
     fn engine_aborts_on_progress() {
         let (handshake, _) = handshake_for(b"never");
-        let mut source = MaskSource::new("?d", 100).unwrap();
+        let mut source = MaskSource::new("?d?d?d?d?d?d?d?d", 100_000_000).unwrap();
         let engine = CrackEngine::new(CrackConfig {
             max_candidates: 100,
             progress_every: 1,

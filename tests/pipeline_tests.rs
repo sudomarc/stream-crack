@@ -44,10 +44,10 @@ fn handshake_capture(network: u32) -> Vec<u8> {
         out
     }
 
-    fn eapol_key_m2(nonce: &[u8; 32], mic: &[u8; 16]) -> Vec<u8> {
+    fn eapol_key_message(nonce: &[u8; 32], mic: &[u8; 16], key_info: u16) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(2); // RSN descriptor
-        body.extend_from_slice(&0u16.to_le_bytes()); // key_info
+        body.extend_from_slice(&key_info.to_be_bytes()); // key_info
         body.extend_from_slice(&0u16.to_le_bytes()); // key_length
         body.extend_from_slice(&0u64.to_le_bytes()); // replay_counter
         body.extend_from_slice(nonce); // key_nonce
@@ -67,17 +67,78 @@ fn handshake_capture(network: u32) -> Vec<u8> {
     // Frame 1: message 1 (nonce_a, zero MIC)
     let nonce_a = [0x11u8; 32];
     let mut f1 = dot11_data_frame(&a1, &a2, &a3, false);
-    f1.extend_from_slice(&eapol_key_m2(&nonce_a, &[0x00u8; 16]));
+    f1.extend_from_slice(&eapol_key_message(&nonce_a, &[0x00u8; 16], 0x002A));
 
     // Frame 2: message 2 (nonce_b, valid MIC)
     let nonce_b = [0x22u8; 32];
     let mic = [0x33u8; 16];
     let mut f2 = dot11_data_frame(&a1, &a2, &a3, false);
-    f2.extend_from_slice(&eapol_key_m2(&nonce_b, &mic));
+    f2.extend_from_slice(&eapol_key_message(&nonce_b, &mic, 0x004A));
 
     let f1_len = f1.len() as u32;
     let f2_len = f2.len() as u32;
     pcap(network, &[(f1, f1_len), (f2, f2_len)])
+}
+
+#[test]
+fn pipeline_scans_entire_capture_and_rewinds_sources_per_handshake() {
+    // Duplicate a complete synthetic handshake, then add irrelevant trailing
+    // packets. The pipeline must inspect the complete file and replay the same
+    // wordlist for each discovered handshake.
+    let mut capture = handshake_capture(105);
+    let first_records = capture[24..].to_vec();
+    capture.extend_from_slice(&first_records);
+    for index in 0..20u32 {
+        let payload = vec![0u8; 24];
+        let header = crate::fixtures::pcap_packet_header(
+            1_700_000_001 + index,
+            0,
+            payload.len() as u32,
+            payload.len() as u32,
+            false,
+        );
+        capture.extend_from_slice(&header);
+        capture.extend_from_slice(&payload);
+    }
+
+    let path = write_fixture("pcap", &capture);
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+
+    let wordlist_path = env::temp_dir().join("pipeline-multi-handshake-wl.txt");
+    {
+        let mut file = File::create(&wordlist_path).unwrap();
+        writeln!(file, "wrong-one").unwrap();
+        writeln!(file, "wrong-two").unwrap();
+    }
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+    let pipeline = Pipeline::new(PipelineConfig {
+        max_candidates: 100,
+        batch_size: 2,
+        max_handshakes: 8,
+        extractor_config: ExtractorConfig::default(),
+    });
+
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |_: Progress| true)
+        .unwrap();
+    match outcome {
+        PipelineOutcome::NotFound {
+            tested,
+            handshakes_tested,
+        } => {
+            assert_eq!(tested, 4);
+            assert_eq!(handshakes_tested, 2);
+        }
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    assert!(
+        reader.next_packet().unwrap().is_none(),
+        "pipeline must consume trailing records instead of stopping after a fixed look-ahead"
+    );
+
+    let _ = std::fs::remove_file(&wordlist_path);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -91,8 +152,7 @@ fn pipeline_streaming_memory_bounded() {
     let config = PipelineConfig {
         max_candidates: 1000,
         batch_size: 256,
-        max_in_flight_batches: 2,
-        progress_every: 100,
+        max_handshakes: 64,
         extractor_config: ExtractorConfig {
             max_concurrent_pairs: 10,
             max_candidates_per_pair: 2,
@@ -103,9 +163,9 @@ fn pipeline_streaming_memory_bounded() {
     let wordlist_path = env::temp_dir().join("pipeline-wl.txt");
     {
         let mut f = File::create(&wordlist_path).unwrap();
-        writeln!(f, "wrong1").unwrap();
-        writeln!(f, "wrong2").unwrap();
-        writeln!(f, "wrong3").unwrap();
+        writeln!(f, "wrongpass1").unwrap();
+        writeln!(f, "wrongpass2").unwrap();
+        writeln!(f, "wrongpass3").unwrap();
     }
     let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
 
@@ -137,8 +197,7 @@ fn pipeline_batching_respects_batch_size() {
     let config = PipelineConfig {
         max_candidates: 1000,
         batch_size: 2, // Small batch size for testing
-        max_in_flight_batches: 2,
-        progress_every: 100,
+        max_handshakes: 64,
         extractor_config: ExtractorConfig::default(),
     };
     let pipeline = Pipeline::new(config);
@@ -148,7 +207,7 @@ fn pipeline_batching_respects_batch_size() {
     {
         let mut f = File::create(&wordlist_path).unwrap();
         for i in 1..=5 {
-            writeln!(f, "pwd{i}").unwrap();
+            writeln!(f, "password-{i}").unwrap();
         }
     }
 
@@ -194,8 +253,7 @@ fn pipeline_enforces_candidate_cap() {
     let config = PipelineConfig {
         max_candidates: 3, // Cap at 3
         batch_size: 256,
-        max_in_flight_batches: 2,
-        progress_every: 100,
+        max_handshakes: 64,
         extractor_config: ExtractorConfig::default(),
     };
     let pipeline = Pipeline::new(config);
@@ -204,7 +262,7 @@ fn pipeline_enforces_candidate_cap() {
     {
         let mut f = File::create(&wordlist_path).unwrap();
         for i in 1..=10 {
-            writeln!(f, "pwd{i}").unwrap();
+            writeln!(f, "password-{i}").unwrap();
         }
     }
     let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
@@ -232,8 +290,7 @@ fn pipeline_cancellation_via_progress() {
     let config = PipelineConfig {
         max_candidates: 1000,
         batch_size: 2,
-        max_in_flight_batches: 2,
-        progress_every: 100,
+        max_handshakes: 64,
         extractor_config: ExtractorConfig::default(),
     };
     let pipeline = Pipeline::new(config);
@@ -242,7 +299,7 @@ fn pipeline_cancellation_via_progress() {
     {
         let mut f = File::create(&wordlist_path).unwrap();
         for i in 1..=10 {
-            writeln!(f, "pwd{i}").unwrap();
+            writeln!(f, "password-{i}").unwrap();
         }
     }
     let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
@@ -274,8 +331,7 @@ fn pipeline_progress_reporting() {
     let config = PipelineConfig {
         max_candidates: 100,
         batch_size: 10,
-        max_in_flight_batches: 2,
-        progress_every: 25,
+        max_handshakes: 64,
         extractor_config: ExtractorConfig::default(),
     };
     let pipeline = Pipeline::new(config);
@@ -284,7 +340,7 @@ fn pipeline_progress_reporting() {
     {
         let mut f = File::create(&wordlist_path).unwrap();
         for i in 1..=30 {
-            writeln!(f, "pwd{i}").unwrap();
+            writeln!(f, "password-{i}").unwrap();
         }
     }
     let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
@@ -396,8 +452,7 @@ fn extractor_pair_limit_enforced_in_pipeline() {
     let config = PipelineConfig {
         max_candidates: 100,
         batch_size: 10,
-        max_in_flight_batches: 2,
-        progress_every: 100,
+        max_handshakes: 64,
         extractor_config: ExtractorConfig {
             max_concurrent_pairs: 1, // Very small limit
             max_candidates_per_pair: 2,
@@ -408,7 +463,7 @@ fn extractor_pair_limit_enforced_in_pipeline() {
     let wordlist_path = env::temp_dir().join("pipeline-wl6.txt");
     {
         let mut f = File::create(&wordlist_path).unwrap();
-        writeln!(f, "pwd1").unwrap();
+        writeln!(f, "password1").unwrap();
     }
     let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
 
@@ -518,10 +573,10 @@ fn pipeline_pcapng_format() {
         out.extend_from_slice(&[0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E]);
         out
     }
-    fn eapol_key_m2(nonce: &[u8; 32], mic: &[u8; 16]) -> Vec<u8> {
+    fn eapol_key_message(nonce: &[u8; 32], mic: &[u8; 16], key_info: u16) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(2);
-        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&key_info.to_be_bytes());
         body.extend_from_slice(&0u16.to_le_bytes());
         body.extend_from_slice(&0u64.to_le_bytes());
         body.extend_from_slice(nonce);
@@ -539,11 +594,11 @@ fn pipeline_pcapng_format() {
     }
     let nonce_a = [0x11u8; 32];
     let mut f1 = dot11_data_frame(&a1, &a2, &a3, false);
-    f1.extend_from_slice(&eapol_key_m2(&nonce_a, &[0x00u8; 16]));
+    f1.extend_from_slice(&eapol_key_message(&nonce_a, &[0x00u8; 16], 0x002A));
     let nonce_b = [0x22u8; 32];
     let mic = [0x33u8; 16];
     let mut f2 = dot11_data_frame(&a1, &a2, &a3, false);
-    f2.extend_from_slice(&eapol_key_m2(&nonce_b, &mic));
+    f2.extend_from_slice(&eapol_key_message(&nonce_b, &mic, 0x004A));
 
     let f1_len = f1.len() as u32;
     let f2_len = f2.len() as u32;
@@ -556,8 +611,7 @@ fn pipeline_pcapng_format() {
     let config = PipelineConfig {
         max_candidates: 10,
         batch_size: 5,
-        max_in_flight_batches: 2,
-        progress_every: 10,
+        max_handshakes: 64,
         extractor_config: ExtractorConfig::default(),
     };
     let pipeline = Pipeline::new(config);
@@ -565,7 +619,7 @@ fn pipeline_pcapng_format() {
     let wordlist_path = env::temp_dir().join("pipeline-wl7.txt");
     {
         let mut f = File::create(&wordlist_path).unwrap();
-        writeln!(f, "wrong").unwrap();
+        writeln!(f, "wrongpass").unwrap();
     }
     let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
 
