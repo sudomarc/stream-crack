@@ -402,6 +402,36 @@ fn pipeline_cancellation_via_progress() {
 }
 
 #[test]
+fn pipeline_cancellation_before_first_candidate() {
+    let capture = handshake_capture(105);
+    let path = write_fixture("pcap", &capture);
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+    let wordlist_path = write_fixture("txt", b"password-one\n");
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+
+    let pipeline = Pipeline::new(PipelineConfig {
+        max_candidates: 10,
+        batch_size: 8,
+        max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
+        extractor_config: ExtractorConfig::default(),
+    });
+
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |progress: Progress| {
+            assert_eq!(progress.candidates_tested, 0);
+            false
+        })
+        .unwrap();
+
+    assert!(matches!(outcome, PipelineOutcome::Aborted { tested: 0 }));
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(wordlist_path);
+}
+
+#[test]
 fn pipeline_progress_reporting() {
     let capture = handshake_capture(105);
     let path = write_fixture("pcap", &capture);
@@ -445,13 +475,18 @@ fn pipeline_progress_reporting() {
         })
         .unwrap();
 
-    // Should have received progress at batch boundaries (10, 20, 25, 30)
-    assert!(progress_calls >= 2);
-    // First progress is at batch boundary (batch_size=10)
-    let first = progress_values[0];
-    assert_eq!(first.0, 10);
-    assert!(first.1 >= 1); // batches_completed
-    assert_eq!(first.3, 0); // current_handshake
+    // The pipeline reports its initial state and candidate-level updates,
+    // even though the source is consumed in batches of ten.
+    assert!(progress_calls > 30);
+    assert_eq!(progress_values.first().unwrap().0, 0);
+    assert_eq!(progress_values.last().unwrap().0, 30);
+
+    let advanced: Vec<u64> = progress_values
+        .windows(2)
+        .filter_map(|pair| (pair[1].0 > pair[0].0).then_some(pair[1].0))
+        .collect();
+    assert_eq!(advanced, (1..=30).collect::<Vec<_>>());
+    assert_eq!(progress_values.last().unwrap().3, 0);
 
     match outcome {
         PipelineOutcome::NotFound { tested, .. } => {
