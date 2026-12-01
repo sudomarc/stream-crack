@@ -899,12 +899,7 @@ gpg --verify /tmp/streamcrack-InRelease
   });
 })();
 
-// Update version displays from a single source
-(function() {
-  const version = '1.1.0';
-  document.getElementById('currentVersion').textContent = version;
-  document.getElementById('footerVersion').textContent = version;
-})();
+// Version labels are rendered at publication time from Cargo.toml.
 </script>
 </body>
 </html>
