@@ -1011,6 +1011,28 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn engine_reports_not_found_when_source_exhausts_at_exact_limit() {
+        let (handshake, _) = handshake_for(b"secret88");
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("wl-exhausted-at-limit-{}.txt", std::process::id()));
+        {
+            let mut file = File::create(&path).unwrap();
+            writeln!(file, "bad-pass").unwrap();
+        }
+
+        let mut source = WordlistSource::open(path.clone()).unwrap();
+        let engine = CrackEngine::new(CrackConfig {
+            max_candidates: 1,
+            progress_every: 1,
+        });
+        let outcome = engine.run(&handshake, &mut source, |_| true).unwrap();
+
+        assert!(matches!(outcome, CrackOutcome::NotFound { tested: 1 }));
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn engine_aborts_on_progress() {
         let (handshake, _) = handshake_for(b"never");
