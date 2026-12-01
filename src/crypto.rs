@@ -154,11 +154,9 @@ pub(crate) fn verify_handshake_password(handshake: &Handshake, password: &[u8]) 
         &handshake.s_nonce,
     );
     let kck = kck_for_ptk(&ptk);
-    let Some(mic) = compute_mic_with_zeroed_field(
-        &kck,
-        &handshake.m2.raw,
-        handshake.m2.mic_offset_within_raw,
-    ) else {
+    let Some(mic) =
+        compute_mic_with_zeroed_field(&kck, &handshake.m2.raw, handshake.m2.mic_offset_within_raw)
+    else {
         return CrackResult::Failed;
     };
 
