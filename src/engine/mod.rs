@@ -1221,6 +1221,7 @@ mod tests {
         let engine = CrackEngine::new(CrackConfig {
             max_candidates: 5,
             progress_every: 1,
+            worker_count: 1,
         });
         let outcome = engine.run(&handshake, &mut source, |_| true).unwrap();
         match outcome {
@@ -1243,6 +1244,7 @@ mod tests {
         let engine = CrackEngine::new(CrackConfig {
             max_candidates: 1,
             progress_every: 1,
+            worker_count: 1,
         });
         let outcome = engine.run(&handshake, &mut source, |_| true).unwrap();
 
@@ -1257,6 +1259,7 @@ mod tests {
         let engine = CrackEngine::new(CrackConfig {
             max_candidates: 100,
             progress_every: 1,
+            worker_count: 1,
         });
         let outcome = engine.run(&handshake, &mut source, |_| false).unwrap();
         match outcome {
