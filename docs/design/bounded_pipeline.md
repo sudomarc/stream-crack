@@ -92,6 +92,7 @@ pub struct Pipeline {
 pub struct PipelineConfig {
     pub max_candidates: u64,
     pub batch_size: usize,          // target batch size for verification
+    pub worker_count: usize,        // 0 = available CPU parallelism
     pub max_in_flight_batches: usize, // flow control
     pub progress_every: u64,
 }
@@ -112,13 +113,14 @@ impl Pipeline {
 
 **PipelineConfig** ties all limits together:
 - `max_memory`: total budget for all pipeline components
-- `batch_size`: tuned so crypto work per batch fits in time slice
+- `batch_size`: bounds candidates buffered from the source
+- `worker_count`: bounds concurrent CPU verifications; zero selects available parallelism
 - `max_in_flight_batches`: bounds channel/queue size between stages
 
 **Flow Control**: 
 - Backpressure via `HandshakeExtractor::buffered()` and channel capacity
 - Cancellation via `progress` callback returning `false`
-- Progress struct contains: tested, found (if any), current handshake index, memory estimate
+- Progress struct contains: tested, found (if any), current handshake index, memory estimate. Candidate verifications may complete out of order when multiple workers are enabled.
 
 ### 5. Cancellation & Progress
 
@@ -133,7 +135,7 @@ pub struct Progress {
 }
 ```
 
-Return `false` from callback to abort. Engine checks between batches.
+Return `false` from callback to abort. The engine stops scheduling new candidates, drains already in-flight verifications, and reports the exact number that completed. Worker stack memory is included in the pipeline memory estimate; worker count is reduced when the configured memory budget requires it.
 
 ### 6. Checkpointing (for #49)
 
