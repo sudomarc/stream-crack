@@ -7,6 +7,13 @@
 use std::fs::File;
 use std::io::Write;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use signal_hook::consts::SIGINT;
+use signal_hook::flag;
 
 use crate::capture::CaptureReader;
 use crate::charset::{CharsetSource, CharsetSpec};
@@ -202,6 +209,16 @@ fn write_report(summary: &CaptureSummary, output: &std::path::Path) -> Result<()
     Ok(())
 }
 
+fn format_elapsed(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        (seconds % 3600) / 60,
+        seconds % 60
+    )
+}
+
 /// Offline WPA2 PSK verification using one configured candidate source.
 fn run_crack(
     config: &Config,
@@ -261,18 +278,103 @@ fn run_crack(
         extractor_config: Default::default(),
     });
 
-    let mut last_reported: u64 = 0;
-    let outcome = pipeline.run(&mut source, &mut reader, |progress| {
-        if progress.candidates_tested - last_reported >= 10_000 {
-            last_reported = progress.candidates_tested;
-            eprint!("\rcandidates tested: {}", progress.candidates_tested);
-            let _ = std::io::stderr().flush();
+    // signal-hook changes an atomic flag in the signal handler. The pipeline
+    // observes it between candidate verifications and returns a normal outcome.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let _sigint_registration = flag::register(SIGINT, Arc::clone(&interrupted))?;
+
+    let started = Instant::now();
+    let started_testing = Arc::new(AtomicBool::new(false));
+    let displayed_tested = Arc::new(AtomicU64::new(0));
+    let last_progress_ms = Arc::new(AtomicU64::new(0));
+    let stop_monitor = Arc::new(AtomicBool::new(false));
+
+    eprint!("PREPARING | reading capture and locating handshakes...");
+    let _ = std::io::stderr().flush();
+
+    let monitor_started = started.clone();
+    let monitor_started_testing = Arc::clone(&started_testing);
+    let monitor_displayed_tested = Arc::clone(&displayed_tested);
+    let monitor_last_progress_ms = Arc::clone(&last_progress_ms);
+    let monitor_stop = Arc::clone(&stop_monitor);
+    let monitor = thread::Builder::new()
+        .name("streamcrack-progress".to_string())
+        .spawn(move || {
+            let mut previous_count = 0u64;
+            let mut previous_tick = Instant::now();
+
+            loop {
+                thread::sleep(Duration::from_secs(1));
+                if monitor_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                if !monitor_started_testing.load(Ordering::Relaxed) {
+                    continue;
+                }
+
+                let now = Instant::now();
+                let count = monitor_displayed_tested.load(Ordering::Relaxed);
+                let interval = now
+                    .duration_since(previous_tick)
+                    .as_secs_f64()
+                    .max(f64::EPSILON);
+                let speed = count.saturating_sub(previous_count) as f64 / interval;
+                let elapsed = monitor_started.elapsed();
+                let elapsed_ms =
+                    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+                let last_progress = monitor_last_progress_ms.load(Ordering::Relaxed);
+                let state = if elapsed_ms.saturating_sub(last_progress) >= 5_000 {
+                    "NO RECENT PROGRESS"
+                } else {
+                    "RUNNING"
+                };
+
+                eprint!(
+                    "\r{} | tested: {} | speed: {:.0} candidates/s | elapsed: {}",
+                    state,
+                    count,
+                    speed,
+                    format_elapsed(elapsed)
+                );
+                let _ = std::io::stderr().flush();
+
+                previous_count = count;
+                previous_tick = now;
+            }
+        })
+        .map_err(Error::Io)?;
+
+    let callback_interrupted = Arc::clone(&interrupted);
+    let callback_started = started.clone();
+    let callback_started_testing = Arc::clone(&started_testing);
+    let callback_displayed_tested = Arc::clone(&displayed_tested);
+    let callback_last_progress_ms = Arc::clone(&last_progress_ms);
+
+    let outcome_result = pipeline.run(&mut source, &mut reader, |progress| {
+        if callback_interrupted.load(Ordering::Relaxed) {
+            return false;
+        }
+
+        let now_ms = u64::try_from(callback_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if !callback_started_testing.swap(true, Ordering::Relaxed) {
+            callback_last_progress_ms.store(now_ms, Ordering::Relaxed);
+        }
+
+        let previous = callback_displayed_tested
+            .swap(progress.candidates_tested, Ordering::Relaxed);
+        if progress.candidates_tested > previous {
+            callback_last_progress_ms.store(now_ms, Ordering::Relaxed);
         }
         true
-    })?;
-    if last_reported > 0 {
-        eprintln!();
-    }
+    });
 
-    Ok(outcome)
+    stop_monitor.store(true, Ordering::Relaxed);
+    if monitor.join().is_err() {
+        eprintln!();
+        eprintln!("warning: progress monitor stopped unexpectedly");
+    }
+    eprintln!();
+    eprintln!("elapsed: {}", format_elapsed(started.elapsed()));
+
+    Ok(outcome_result?)
 }
