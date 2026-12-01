@@ -305,10 +305,10 @@ fn pipeline_enforces_candidate_cap() {
         .run(&mut source, &mut reader, |_: Progress| true)
         .unwrap();
     match outcome {
-        PipelineOutcome::NotFound { tested, .. } => {
-            assert_eq!(tested, 3); // Stopped at cap
+        PipelineOutcome::LimitReached { tested, .. } => {
+            assert_eq!(tested, 3); // Stopped at cap with candidates remaining
         }
-        _ => panic!("expected NotFound at cap"),
+        other => panic!("expected LimitReached at cap, got {other:?}"),
     }
     let _ = std::fs::remove_file(&wordlist_path);
 }
