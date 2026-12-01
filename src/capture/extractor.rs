@@ -1,12 +1,11 @@
 //! Streaming WPA2 handshake extractor with bounded memory.
 //!
-//! Consumes packet records one at a time and retains bounded EAPOL candidates
-//! until end of capture. Delayed assembly allows later management frames to
-//! supply the SSID and requires matching Replay Counters. Internal state is
-//! bounded by explicit limits on concurrent pairs and candidates per pair.
+//! Consumes packet records one at a time and emits complete handshakes
+//! as soon as both EAPOL-Key messages for a MAC pair are observed.
+//! Internal state is bounded by explicit limits on concurrent pairs and
+//! stored candidates per pair.
 
 use crate::capture::{EapolCandidate, PacketRecord};
-use super::eapol::assemble_pair_handshakes;
 use crate::domain::wpa2::{EapolFrame, Handshake, MacAddr, Nonce};
 use std::collections::{HashMap, VecDeque};
 
@@ -61,12 +60,11 @@ impl StreamingExtractor {
         }
     }
 
-    /// Feed one packet record. Handshakes are intentionally assembled at EOF
-    /// so a management frame captured later can provide the SSID.
+    /// Feed one packet record; returns any complete handshakes discovered.
     pub fn feed(&mut self, record: PacketRecord) -> Result<Vec<Handshake>, crate::error::Error> {
         self.record_index = record.index;
 
-        // Extract a non-empty SSID from supported management frames.
+        // Extract SSID from beacons
         if let Some((bssid, ssid)) = crate::capture::extract_beacon_bssid_ssid(
             record.link_type,
             &record.payload,
@@ -77,14 +75,12 @@ impl StreamingExtractor {
             self.ssids.entry(bssid).or_insert(ssid);
         }
 
-        // Keep only the two message classes this extractor can associate.
-        if let Some(candidate) = crate::capture::extract_from_packet(record.link_type, &record.payload)
-            .filter(|candidate| candidate.is_message1() || candidate.is_message2())
-        {
-            let pair = if candidate.mac_a <= candidate.mac_b {
-                (candidate.mac_a, candidate.mac_b)
+        // Extract EAPOL candidate
+        if let Some(cand) = crate::capture::extract_from_packet(record.link_type, &record.payload) {
+            let pair = if cand.mac_a <= cand.mac_b {
+                (cand.mac_a, cand.mac_b)
             } else {
-                (candidate.mac_b, candidate.mac_a)
+                (cand.mac_b, cand.mac_a)
             };
 
             let state = self.pairs.entry(pair).or_insert_with(|| PairState {
@@ -93,47 +89,34 @@ impl StreamingExtractor {
             });
             state.last_seen = record.index;
 
-            // Exact retransmissions do not consume additional bounded slots.
-            let duplicate = state.candidates.iter().any(|existing| {
-                existing.key_info == candidate.key_info
-                    && existing.replay_counter == candidate.replay_counter
-                    && existing.key_nonce == candidate.key_nonce
-                    && existing.key_mic == candidate.key_mic
-                    && existing.key_length == candidate.key_length
-            });
-            if !duplicate {
-                state.candidates.push_back(candidate);
-                while state.candidates.len() > self.config.max_candidates_per_pair {
-                    state.candidates.pop_front();
-                }
+            // Add candidate, enforce per-pair limit
+            state.candidates.push_back(cand);
+            while state.candidates.len() > self.config.max_candidates_per_pair {
+                state.candidates.pop_front();
             }
 
-            // Enforce global pair limit (LRU eviction).
+            // Enforce global pair limit (LRU eviction)
             if self.pairs.len() > self.config.max_concurrent_pairs {
                 self.evict_lru_pair();
+            }
+
+            // Check if this pair now has a complete handshake
+            if let Some(handshake) = self.try_assemble_handshake(pair)? {
+                return Ok(vec![handshake]);
             }
         }
 
         Ok(Vec::new())
     }
 
-    /// Signal end of stream and assemble every internally consistent M1/M2
-    /// pair for which an SSID was found anywhere in the capture.
+    /// Signal end of stream; flush any pending complete handshakes.
     pub fn finish(&mut self) -> Result<Vec<Handshake>, crate::error::Error> {
         let mut out = Vec::new();
-        let pairs: Vec<_> = self.pairs.keys().copied().collect();
+        let pairs: Vec<_> = self.pairs.keys().cloned().collect();
         for pair in pairs {
-            let ssid = self
-                .ssids
-                .get(&pair.0)
-                .or_else(|| self.ssids.get(&pair.1));
-            if let (Some(ssid), Some(state)) = (ssid, self.pairs.get(&pair)) {
-                let handshakes =
-                    assemble_pair_handshakes(&state.candidates, pair.0, pair.1, ssid);
-                self.emitted_count = self.emitted_count.saturating_add(handshakes.len());
-                out.extend(handshakes);
+            if let Some(handshake) = self.try_assemble_handshake(pair)? {
+                out.push(handshake);
             }
-            self.pairs.remove(&pair);
         }
         Ok(out)
     }
@@ -183,7 +166,65 @@ impl StreamingExtractor {
         }
     }
 
+    fn try_assemble_handshake(
+        &mut self,
+        pair: ([u8; 6], [u8; 6]),
+    ) -> Result<Option<Handshake>, crate::error::Error> {
+        let state = match self.pairs.get(&pair) {
+            Some(s) if s.candidates.len() >= 2 => s,
+            _ => return Ok(None),
+        };
 
+        let (Some(m1), Some(m2)) = (
+            state
+                .candidates
+                .iter()
+                .find(|candidate| candidate.is_message1()),
+            state
+                .candidates
+                .iter()
+                .find(|candidate| candidate.is_message2()),
+        ) else {
+            return Ok(None);
+        };
+        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) = (m1.key_nonce, m2.key_mic, m2.key_nonce)
+        else {
+            return Ok(None);
+        };
+
+        let ssid = self
+            .ssids
+            .get(&pair.0)
+            .cloned()
+            .or_else(|| self.ssids.get(&pair.1).cloned())
+            .unwrap_or_default();
+
+        let m2 = EapolFrame {
+            descriptor_type: 2,
+            key_info: m2.key_info,
+            key_length: 0,
+            replay_counter: [0; 8],
+            key_nonce: Nonce::from_bytes(nonce_b),
+            key_mic: mic_b,
+            mic_offset_within_raw: m2.mic_offset,
+            raw: m2.eapol.clone(),
+        };
+
+        let handshake = Handshake {
+            ssid,
+            ap_mac: MacAddr::from_bytes(pair.0),
+            sta_mac: MacAddr::from_bytes(pair.1),
+            a_nonce: Nonce::from_bytes(nonce_a),
+            s_nonce: Nonce::from_bytes(nonce_b),
+            m2,
+        };
+
+        self.emitted_count += 1;
+        // Remove this pair after emitting to avoid duplicate emission
+        self.pairs.remove(&pair);
+
+        Ok(Some(handshake))
+    }
 }
 
 #[cfg(test)]
@@ -208,11 +249,20 @@ mod tests {
     }
 
     fn eapol_key_message(nonce: &[u8; 32], mic: &[u8; 16], key_info: u16) -> Vec<u8> {
+        eapol_key_message_with_replay(nonce, mic, key_info, [0; 8])
+    }
+
+    fn eapol_key_message_with_replay(
+        nonce: &[u8; 32],
+        mic: &[u8; 16],
+        key_info: u16,
+        replay_counter: [u8; 8],
+    ) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(2);
         body.extend_from_slice(&key_info.to_be_bytes());
-        body.extend_from_slice(&0u16.to_le_bytes());
-        body.extend_from_slice(&0u64.to_le_bytes());
+        body.extend_from_slice(&16u16.to_be_bytes());
+        body.extend_from_slice(&replay_counter);
         body.extend_from_slice(nonce);
         body.extend_from_slice(&[0u8; 16]);
         body.extend_from_slice(&[0u8; 8]);
@@ -227,46 +277,110 @@ mod tests {
         eapol
     }
 
-    #[test]
-    fn extractor_emits_on_second_frame() {
-        let a1 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
-        let a2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x04];
-        let a3 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
-        let nonce1 = [0x11u8; 32];
-        let nonce2 = [0x22u8; 32];
-        let mic = [0x33u8; 16];
+    fn beacon_frame(bssid: &[u8; 6], ssid: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&[0x80, 0x00]);
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame.extend_from_slice(&[0xFF; 6]);
+        frame.extend_from_slice(bssid);
+        frame.extend_from_slice(bssid);
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame.extend_from_slice(&0u64.to_le_bytes());
+        frame.extend_from_slice(&100u16.to_le_bytes());
+        frame.extend_from_slice(&0x0411u16.to_le_bytes());
+        frame.push(0);
+        frame.push(ssid.len() as u8);
+        frame.extend_from_slice(ssid);
+        frame
+    }
 
+    fn packet(index: u64, payload: Vec<u8>) -> PacketRecord {
+        PacketRecord {
+            index,
+            timestamp: 0,
+            caplen: payload.len() as u32,
+            orig_len: payload.len() as u32,
+            payload,
+            link_type: 105,
+        }
+    }
+
+    #[test]
+    fn extractor_waits_for_eof_and_late_ssid_before_emitting() {
+        let ap = [0x02, 0, 0, 0, 0, 3];
+        let sta = [0x02, 0, 0, 0, 0, 4];
         let mut extractor = StreamingExtractor::new(ExtractorConfig::default());
 
-        // First EAPOL (message 1)
-        let mut p1 = dot11_data_frame(&a1, &a2, &a3, false);
-        p1.extend_from_slice(&eapol_key_message(&nonce1, &[0x00u8; 16], 0x008A));
-        let rec1 = PacketRecord {
-            index: 0,
-            timestamp: 0,
-            caplen: p1.len() as u32,
-            orig_len: p1.len() as u32,
-            payload: p1,
-            link_type: 105,
-        };
-        let hs = extractor.feed(rec1).unwrap();
-        assert!(hs.is_empty());
+        // M2 arrives before M1. No handshake is emitted until the SSID is known
+        // and finish() closes the capture.
+        let mut m2 = dot11_data_frame(&ap, &sta, &ap, false);
+        m2.extend_from_slice(&eapol_key_message(&[0x22; 32], &[0x33; 16], 0x010A));
+        assert!(extractor.feed(packet(0, m2)).unwrap().is_empty());
+
+        let mut m1 = dot11_data_frame(&ap, &sta, &ap, false);
+        m1.extend_from_slice(&eapol_key_message(&[0x11; 32], &[0; 16], 0x008A));
+        assert!(extractor.feed(packet(1, m1)).unwrap().is_empty());
+
+        assert!(extractor.feed(packet(2, beacon_frame(&ap, b"LateNet"))).unwrap().is_empty());
         assert_eq!(extractor.buffered(), 1);
 
-        // Second EAPOL (message 2) - should emit handshake
-        let mut p2 = dot11_data_frame(&a1, &a2, &a3, false);
-        p2.extend_from_slice(&eapol_key_message(&nonce2, &mic, 0x010A));
-        let rec2 = PacketRecord {
-            index: 1,
-            timestamp: 0,
-            caplen: p2.len() as u32,
-            orig_len: p2.len() as u32,
-            payload: p2,
-            link_type: 105,
-        };
-        let hs = extractor.feed(rec2).unwrap();
-        assert_eq!(hs.len(), 1);
-        assert_eq!(hs[0].m2.key_mic, mic);
+        let handshakes = extractor.finish().unwrap();
+        assert_eq!(handshakes.len(), 1);
+        assert_eq!(handshakes[0].m2.key_mic, [0x33; 16]);
+        assert_eq!(handshakes[0].m2.replay_counter, [0; 8]);
+        assert_eq!(handshakes[0].m2.key_length, 16);
+        assert_eq!(handshakes[0].ssid, b"LateNet");
+        assert_eq!(extractor.emitted_count(), 1);
+    }
+
+    #[test]
+    fn extractor_rejects_mismatched_replay_counters() {
+        let ap = [0x02, 0, 0, 0, 0, 3];
+        let sta = [0x02, 0, 0, 0, 0, 4];
+        let mut extractor = StreamingExtractor::new(ExtractorConfig::default());
+
+        let mut m1 = dot11_data_frame(&ap, &sta, &ap, false);
+        m1.extend_from_slice(&eapol_key_message_with_replay(
+            &[0x11; 32], &[0; 16], 0x008A, [1; 8],
+        ));
+        let mut m2 = dot11_data_frame(&ap, &sta, &ap, false);
+        m2.extend_from_slice(&eapol_key_message_with_replay(
+            &[0x22; 32], &[0x33; 16], 0x010A, [2; 8],
+        ));
+        extractor.feed(packet(0, m1)).unwrap();
+        extractor.feed(packet(1, m2)).unwrap();
+        extractor.feed(packet(2, beacon_frame(&ap, b"LateNet"))).unwrap();
+
+        assert!(extractor.finish().unwrap().is_empty());
+        assert_eq!(extractor.emitted_count(), 0);
+    }
+
+    #[test]
+    fn extractor_retains_two_successive_associations_for_one_pair() {
+        let ap = [0x02, 0, 0, 0, 0, 3];
+        let sta = [0x02, 0, 0, 0, 0, 4];
+        let mut extractor = StreamingExtractor::new(ExtractorConfig::default());
+
+        for (index, replay) in [[1; 8], [2; 8]].into_iter().enumerate() {
+            let mut m1 = dot11_data_frame(&ap, &sta, &ap, false);
+            m1.extend_from_slice(&eapol_key_message_with_replay(
+                &[0x10 + index as u8; 32], &[0; 16], 0x008A, replay,
+            ));
+            let mut m2 = dot11_data_frame(&ap, &sta, &ap, false);
+            m2.extend_from_slice(&eapol_key_message_with_replay(
+                &[0x20 + index as u8; 32], &[0x30 + index as u8; 16], 0x010A, replay,
+            ));
+            extractor.feed(packet((index * 2) as u64, m1)).unwrap();
+            extractor.feed(packet((index * 2 + 1) as u64, m2)).unwrap();
+        }
+        extractor.feed(packet(4, beacon_frame(&ap, b"LateNet"))).unwrap();
+
+        let handshakes = extractor.finish().unwrap();
+        assert_eq!(handshakes.len(), 2);
+        assert_ne!(
+            handshakes[0].m2.replay_counter,
+            handshakes[1].m2.replay_counter
+        );
     }
 
     #[test]
