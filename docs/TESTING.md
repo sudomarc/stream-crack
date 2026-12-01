@@ -30,3 +30,9 @@ and verify that the next valid line remains readable.
 EAPOL fixtures must set realistic pairwise M1/M2 Key Information flags. Cover
 duplicate, out-of-order, truncated, and unrelated EAPOL-Key messages. Keep stdin's
 non-rewindable behavior explicit in tests and documentation.
+
+Pipeline result tests must distinguish a missing usable handshake, complete
+candidate-source exhaustion, the candidate-count ceiling with eligible
+candidates remaining, and callback cancellation. Include the exact-limit case
+where the source is exhausted on the final permitted verification; this is a
+completed search, not an incomplete one.

@@ -17,3 +17,7 @@ Use comma-separated printable ASCII characters and ascending ranges such as `a-z
 Legacy `--mask` placeholders `?l`, `?u`, `?d`, `?s`, and `?a` remain supported.
 
 The readable charset source streams candidates and is bounded by the pipeline's 10,000,000-candidate limit. A large keyspace is not exhausted automatically; the configured limit may stop the run first.
+
+## Result reporting
+
+At completion, the CLI prints an explicit final status: password found, candidates exhausted without a match, candidate limit reached (incomplete search), no usable handshake found, or aborted. A limit-reached result is not reported as an exhaustive failure.

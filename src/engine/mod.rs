@@ -31,8 +31,10 @@ pub use checkpoint::{
 pub enum CrackOutcome {
     /// Password recovered after `tested` candidates.
     Found { password: Vec<u8>, tested: u64 },
-    /// No match before the run was stopped or the cap was reached.
+    /// All candidates were exhausted without a match.
     NotFound { tested: u64 },
+    /// The candidate limit was reached while source candidates remained.
+    LimitReached { tested: u64 },
     /// Stopped early by the progress callback.
     Aborted { tested: u64 },
 }
@@ -57,6 +59,17 @@ pub trait CandidateSource {
             "candidate source cannot be rewound",
         ))
     }
+}
+
+/// Consume one source item to determine whether candidates remain beyond a
+/// configured verification limit. The item is deliberately not verified.
+fn has_remaining_candidate<S: CandidateSource + ?Sized>(source: &mut S) -> Result<bool, io::Error> {
+    while let Some(candidate) = source.next()? {
+        if is_valid_psk_candidate(&candidate) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Configuration caps before anything is allocated or tested.
@@ -113,7 +126,11 @@ impl CrackEngine {
 
         loop {
             if tested >= self.config.max_candidates {
-                return Ok(CrackOutcome::NotFound { tested });
+                return if has_remaining_candidate(source)? {
+                    Ok(CrackOutcome::LimitReached { tested })
+                } else {
+                    Ok(CrackOutcome::NotFound { tested })
+                };
             }
 
             let candidate = match source.next()? {
@@ -274,11 +291,18 @@ pub enum PipelineOutcome {
         tested: u64,
         handshake_idx: usize,
     },
-    /// No match before source exhaustion or cap.
+    /// Every candidate was exhausted without a match.
     NotFound {
         tested: u64,
         handshakes_tested: usize,
     },
+    /// The verification cap was reached while candidates remained.
+    LimitReached {
+        tested: u64,
+        handshakes_tested: usize,
+    },
+    /// No usable WPA2 handshake was discovered in the capture.
+    NoHandshake,
     /// Stopped early by progress callback.
     Aborted { tested: u64 },
 }
@@ -414,15 +438,14 @@ impl Pipeline {
         }
 
         if handshakes.is_empty() {
-            return Ok(PipelineOutcome::NotFound {
-                tested: 0,
-                handshakes_tested: 0,
-            });
+            return Ok(PipelineOutcome::NoHandshake);
         }
 
         let mut tested = 0u64;
+        let mut handshakes_tested = 0usize;
         let mut batches_completed = 0u64;
         for (handshake_idx, handshake) in handshakes.iter().enumerate() {
+            let mut current_handshake_tested = false;
             if handshake_idx > 0 {
                 // Every handshake receives the same candidate sequence. Sources
                 // that cannot rewind (for example stdin) return an explicit error.
@@ -431,26 +454,25 @@ impl Pipeline {
 
             loop {
                 if tested >= self.config.max_candidates {
-                    return Ok(PipelineOutcome::NotFound {
-                        tested,
-                        handshakes_tested: handshake_idx,
-                    });
+                    if has_remaining_candidate(source).map_err(Error::Io)? {
+                        return Ok(PipelineOutcome::LimitReached {
+                            tested,
+                            handshakes_tested,
+                        });
+                    }
+                    break;
                 }
 
-                let batch = source
-                    .next_batch(self.config.batch_size)
-                    .map_err(Error::Io)?;
+                let remaining = self.config.max_candidates - tested;
+                let request_size = usize::try_from(remaining)
+                    .unwrap_or(usize::MAX)
+                    .min(self.config.batch_size);
+                let batch = source.next_batch(request_size).map_err(Error::Io)?;
                 if batch.is_empty() {
                     break;
                 }
 
                 for candidate in batch {
-                    if tested >= self.config.max_candidates {
-                        return Ok(PipelineOutcome::NotFound {
-                            tested,
-                            handshakes_tested: handshake_idx + 1,
-                        });
-                    }
                     if !is_valid_psk_candidate(&candidate) {
                         continue;
                     }
@@ -462,6 +484,10 @@ impl Pipeline {
                         },
                     );
                     tested += 1;
+                    if !current_handshake_tested {
+                        handshakes_tested += 1;
+                        current_handshake_tested = true;
+                    }
 
                     if let CrackResult::Success { password } = result {
                         return Ok(PipelineOutcome::Found {
@@ -491,7 +517,7 @@ impl Pipeline {
 
         Ok(PipelineOutcome::NotFound {
             tested,
-            handshakes_tested: handshakes.len(),
+            handshakes_tested,
         })
     }
 
@@ -886,6 +912,29 @@ mod tests {
     const MIC_LEN: usize = 16;
 
     #[test]
+    fn remaining_candidate_check_ignores_invalid_psks() {
+        let dir = std::env::temp_dir();
+        let invalid_path = dir.join(format!("invalid-candidates-{}.txt", std::process::id()));
+        {
+            let mut file = File::create(&invalid_path).unwrap();
+            writeln!(file, "short").unwrap();
+        }
+        let mut invalid = WordlistSource::open(invalid_path.clone()).unwrap();
+        assert!(!has_remaining_candidate(&mut invalid).unwrap());
+        let _ = std::fs::remove_file(&invalid_path);
+
+        let mixed_path = dir.join(format!("mixed-candidates-{}.txt", std::process::id()));
+        {
+            let mut file = File::create(&mixed_path).unwrap();
+            writeln!(file, "short").unwrap();
+            writeln!(file, "validpass").unwrap();
+        }
+        let mut mixed = WordlistSource::open(mixed_path.clone()).unwrap();
+        assert!(has_remaining_candidate(&mut mixed).unwrap());
+        let _ = std::fs::remove_file(&mixed_path);
+    }
+
+    #[test]
     fn candidate_line_reader_discards_megabyte_lines_before_returning_next_value() {
         let oversized = "x".repeat(1024 * 1024);
         let input = format!("{oversized}\nvalidpass\n");
@@ -974,9 +1023,30 @@ mod tests {
         });
         let outcome = engine.run(&handshake, &mut source, |_| true).unwrap();
         match outcome {
-            CrackOutcome::NotFound { tested } => assert_eq!(tested, 5),
-            other => panic!("expected not found at cap, got {:?}", other),
+            CrackOutcome::LimitReached { tested } => assert_eq!(tested, 5),
+            other => panic!("expected candidate limit, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn engine_reports_not_found_when_source_exhausts_at_exact_limit() {
+        let (handshake, _) = handshake_for(b"secret88");
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("wl-exhausted-at-limit-{}.txt", std::process::id()));
+        {
+            let mut file = File::create(&path).unwrap();
+            writeln!(file, "bad-pass").unwrap();
+        }
+
+        let mut source = WordlistSource::open(path.clone()).unwrap();
+        let engine = CrackEngine::new(CrackConfig {
+            max_candidates: 1,
+            progress_every: 1,
+        });
+        let outcome = engine.run(&handshake, &mut source, |_| true).unwrap();
+
+        assert!(matches!(outcome, CrackOutcome::NotFound { tested: 1 }));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -992,6 +1062,29 @@ mod tests {
             CrackOutcome::Aborted { tested } => assert_eq!(tested, 1),
             other => panic!("expected aborted, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn pipeline_reports_no_handshake_for_empty_capture() {
+        let mut pcap = Vec::new();
+        pcap.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
+        pcap.extend_from_slice(&2u16.to_le_bytes());
+        pcap.extend_from_slice(&4u16.to_le_bytes());
+        pcap.extend_from_slice(&0i32.to_le_bytes());
+        pcap.extend_from_slice(&0u32.to_le_bytes());
+        pcap.extend_from_slice(&65_535u32.to_le_bytes());
+        pcap.extend_from_slice(&105u32.to_le_bytes());
+
+        let mut reader = CaptureReader::new(
+            std::io::Cursor::new(pcap),
+            &crate::config::Limits::default(),
+        )
+        .unwrap();
+        let mut source = MaskSource::new("?d", 10).unwrap();
+        let pipeline = Pipeline::new(PipelineConfig::default());
+        let outcome = pipeline.run(&mut source, &mut reader, |_| true).unwrap();
+
+        assert!(matches!(outcome, PipelineOutcome::NoHandshake));
     }
 
     #[test]

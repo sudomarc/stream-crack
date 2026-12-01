@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Historique des versions et notes de mise à jour de StreamCrack.">
+  <meta name="theme-color" content="#0a0b0f">
+  <title>Journal des versions — StreamCrack</title>
+  <link rel="canonical" href="https://sudomarc.github.io/stream-crack/changelog.html">
+  <link rel="stylesheet" href="/stream-crack/assets/css/style.css?v=20261201-status-changelog">
+  <link rel="icon" type="image/svg+xml" href="/stream-crack/assets/images/logo.svg">
+</head>
+<body>
+<header class="site-header" role="banner">
+  <nav class="navbar" role="navigation" aria-label="Navigation principale">
+    <a href="/stream-crack/" class="brand" aria-label="StreamCrack - Accueil">
+      <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <rect width="32" height="32" rx="6" fill="currentColor" style="color: var(--color-bg);"/>
+        <path d="M8 20c0-4.418 3.582-8 8-8s8 3.582 8 8-3.582 8-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none" style="color: var(--color-accent);"/>
+        <path d="M16 8v12M8 16h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color: var(--color-accent);"/>
+        <circle cx="20" cy="12" r="2" fill="currentColor" style="color: var(--color-accent);"/>
+      </svg>
+      <span class="brand-text">Stream<span class="brand-accent">Crack</span></span>
+    </a>
+    <div class="nav-actions">
+      <a href="/stream-crack/" class="btn btn-outline btn-sm">Retour au site</a>
+    </div>
+  </nav>
+</header>
+
+<main role="main" class="changelog-page">
+  <section class="section" aria-labelledby="changelog-title">
+    <div class="container">
+      <header class="section-header">
+        <span class="hero-badge">HISTORIQUE DU PROJET</span>
+        <h1 id="changelog-title">Journal des versions</h1>
+        <p>Les changements importants de StreamCrack, version après version.</p>
+      </header>
+
+      <div class="changelog-list">
+        <article class="changelog-entry is-unreleased">
+          <header class="changelog-entry-header">
+            <div>
+              <span class="changelog-version">À venir</span>
+              <h2>Prochaine mise à jour</h2>
+            </div>
+            <span class="changelog-date">En préparation</span>
+          </header>
+          <ul>
+            <li>Affichage d'un résultat final explicite : mot de passe trouvé, recherche exhaustive sans résultat, recherche incomplète, absence de handshake ou interruption.</li>
+            <li>Distinction entre l'épuisement des candidats et l'atteinte du plafond de 10 millions de vérifications.</li>
+            <li>Ajout de cette page d'historique au site.</li>
+          </ul>
+        </article>
+
+        <article class="changelog-entry">
+          <header class="changelog-entry-header">
+            <div>
+              <span class="changelog-version">v1.2.0</span>
+              <h2>Syntaxe de masque lisible et publication unifiée</h2>
+            </div>
+            <time class="changelog-date" datetime="2026-12-01">1 décembre 2026</time>
+          </header>
+          <ul>
+            <li>Ajout des options <code>--charset</code>, <code>--length</code> et <code>--mask-file</code> pour définir les caractères autorisés et les longueurs.</li>
+            <li>Conservation de l'ancienne syntaxe <code>--mask</code> et ajout d'une aide dédiée aux masques.</li>
+            <li>Synchronisation automatique de la version affichée sur le site avec <code>Cargo.toml</code>.</li>
+            <li>Consolidation de la CI, des versions SemVer, des paquets Debian, du dépôt APT et de la publication du site.</li>
+          </ul>
+        </article>
+
+        <article class="changelog-entry">
+          <header class="changelog-entry-header">
+            <div>
+              <span class="changelog-version">v1.1.0</span>
+              <h2>Pipeline WPA2 renforcé</h2>
+            </div>
+            <time class="changelog-date" datetime="2026-12-01">1 décembre 2026</time>
+          </header>
+          <ul>
+            <li>Lecture complète des captures avant la vérification des candidats et traitement par lots bornés.</li>
+            <li>Limites renforcées sur l'extracteur, les handshakes conservés, les lignes de dictionnaire et l'utilisation mémoire.</li>
+            <li>Meilleure classification des messages EAPOL M1/M2 et réinitialisation des sources réutilisables entre handshakes.</li>
+            <li>Durcissement de la sérialisation des checkpoints ; la reprise complète d'un pipeline n'est pas encore prise en charge.</li>
+          </ul>
+        </article>
+
+        <article class="changelog-entry">
+          <header class="changelog-entry-header">
+            <div>
+              <span class="changelog-version">v1.0.3</span>
+              <h2>Première version stable</h2>
+            </div>
+            <time class="changelog-date" datetime="2026-11-28">28 novembre 2026</time>
+          </header>
+          <ul>
+            <li>Première version stable de l'audit WPA2 hors ligne avec dictionnaire et masques.</li>
+            <li>Interface terminale pilotée au clavier.</li>
+          </ul>
+        </article>
+      </div>
+
+      <div class="changelog-back">
+        <a href="/stream-crack/" class="btn btn-primary">Retour à l'accueil</a>
+        <a href="https://github.com/sudomarc/stream-crack/releases" class="btn btn-outline" target="_blank" rel="noopener noreferrer" style="margin-left: var(--space-3);">Voir les releases GitHub</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer" role="contentinfo">
+  <div class="footer-content">
+    <div class="footer-bottom">
+      <p>StreamCrack — <a href="/stream-crack/">Accueil</a> · <a href="https://github.com/sudomarc/stream-crack" target="_blank" rel="noopener noreferrer">GitHub</a> · <a href="https://github.com/sudomarc/stream-crack/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md</a></p>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

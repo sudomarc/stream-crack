@@ -47,7 +47,7 @@ fn crack_recovers_psk_from_synthetic_handshake() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("WPA2 PSK found"),
+        stdout.contains("RESULT: PASSWORD FOUND"),
         "unexpected stdout: {stdout}"
     );
     assert!(
@@ -75,8 +75,15 @@ fn crack_reports_not_found_when_password_absent() {
         !output.status.success(),
         "expected failure when password absent"
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("not found"), "unexpected stderr: {stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("RESULT: NOT FOUND"),
+        "unexpected stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("exhausted"),
+        "missing exhaustion detail in stdout: {stdout}"
+    );
     let _ = std::fs::remove_file(&tmp);
 }
 

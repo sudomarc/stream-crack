@@ -40,7 +40,7 @@ LEGACY TOKENS: ?l lowercase, ?u uppercase, ?d digits, ?s symbols, ?a all.
 EXAMPLE:
     streamcrack -c --charset '[a-z,0-9]' --length 8-12 capture.pcap
 
-Search is capped at 10,000,000 candidates. Large spaces may remain incomplete. Processing is local and offline.
+Search is capped at 10,000,000 tested candidates. The final status distinguishes a match, exhausted candidates, a reached limit, and a missing handshake. Large spaces may remain incomplete. Processing is local and offline.
 ";
 
 const MASK_HELP: &str = "MASK SYNTAX
