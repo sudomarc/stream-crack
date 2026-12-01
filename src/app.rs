@@ -38,7 +38,9 @@ pub fn run(cli: Cli) -> ExitCode {
     if want_crack {
         return match run_crack(&config, wordlist, mask, charset, length, mask_file) {
             Ok(outcome) => match outcome {
-                PipelineOutcome::Found { password, tested, .. } => {
+                PipelineOutcome::Found {
+                    password, tested, ..
+                } => {
                     let text = String::from_utf8_lossy(&password);
                     println!("RESULT: PASSWORD FOUND after {tested} candidates: {text}");
                     ExitCode::SUCCESS
