@@ -51,9 +51,10 @@ impl<R: Read + Seek> PcapngStream<R> {
         let block_limit = limits.max_block_size.min(u32::MAX as u64) as u32;
         // has_next_packet temporarily snapshots the interface table, so reserve
         // at most half of the configured memory for that table.
-        let interface_limit = limits.max_memory
-            / (2 * std::mem::size_of::<Interface>().max(1));
-        let diagnostic_limit = (limits.max_memory / 256).min(4_096);
+        let interface_limit = (limits.max_memory
+            / (16 * std::mem::size_of::<Interface>().max(1)))
+            .min(512);
+        let diagnostic_limit = (limits.max_memory / 2_048).min(4_096);
 
         let mut header = [0u8; BLOCK_HEADER_LEN];
         let read = read_partial(&mut inner, &mut header)?;
