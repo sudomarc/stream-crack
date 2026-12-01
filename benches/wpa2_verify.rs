@@ -52,10 +52,10 @@ fn run_once(engine: &CrackEngine, handshake: &Handshake, path: &Path) -> Duratio
         .expect("run synthetic benchmark");
     let elapsed = started.elapsed();
 
-    assert!(matches!(
-        outcome,
-        CrackOutcome::NotFound { tested } if tested == CANDIDATES as u64
-    ));
+    match outcome {
+        CrackOutcome::NotFound { tested } if tested == CANDIDATES as u64 => {}
+        other => panic!("unexpected benchmark outcome: {other:?}"),
+    }
     elapsed
 }
 
