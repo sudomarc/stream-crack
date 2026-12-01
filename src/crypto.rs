@@ -36,25 +36,24 @@ pub fn pmk_from_psk(password: &[u8], ssid: &[u8]) -> [u8; PMK_LEN] {
 /// Each output block is HMAC-SHA1(K, label || 0x00 || message || counter),
 /// with an 8-bit counter starting at zero. This is not the iterative
 /// A(i)-chain construction used by TLS P_hash.
-fn sha1_prf(key: &[u8], label: &[u8], message: &[u8], out_len: usize) -> Vec<u8> {
-    let mut input = Vec::with_capacity(label.len() + 1 + message.len() + 1);
-    input.extend_from_slice(label);
-    input.push(0x00);
-    input.extend_from_slice(message);
-
-    let input_len = input.len();
-    let mut out = Vec::with_capacity(out_len);
+fn sha1_prf(key: &[u8], label: &[u8], message: &[u8]) -> [u8; PTK_LEN] {
+    let mut out = [0u8; PTK_LEN];
+    let mut written = 0;
     let mut counter = 0u8;
-    while out.len() < out_len {
-        input.push(counter);
-        let mut mac = HmacSha1::new_from_slice(key).expect("HMAC accepts any key length");
-        mac.update(&input);
-        let block = mac.finalize().into_bytes();
-        input.truncate(input_len);
 
-        let take = (out_len - out.len()).min(block.len());
-        out.extend_from_slice(&block[..take]);
-        if out.len() < out_len {
+    while written < PTK_LEN {
+        let mut mac = HmacSha1::new_from_slice(key).expect("HMAC accepts any key length");
+        mac.update(label);
+        mac.update(&[0x00]);
+        mac.update(message);
+        mac.update(&[counter]);
+        let block = mac.finalize().into_bytes();
+
+        let take = (PTK_LEN - written).min(block.len());
+        out[written..written + take].copy_from_slice(&block[..take]);
+        written += take;
+
+        if written < PTK_LEN {
             counter = counter
                 .checked_add(1)
                 .expect("SHA1-PRF output exceeds its 8-bit counter space");
@@ -63,17 +62,11 @@ fn sha1_prf(key: &[u8], label: &[u8], message: &[u8], out_len: usize) -> Vec<u8>
     out
 }
 
-/// Concatenate `a` and `b` in ascending lexicographic order.
-fn sorted_concat(a: &[u8], b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
-    if a <= b {
-        out.extend_from_slice(a);
-        out.extend_from_slice(b);
-    } else {
-        out.extend_from_slice(b);
-        out.extend_from_slice(a);
-    }
-    out
+/// Copy two fixed-size values into `out` in ascending lexicographic order.
+fn copy_sorted_pair<const N: usize>(a: &[u8; N], b: &[u8; N], out: &mut [u8]) {
+    let (first, second) = if a <= b { (a, b) } else { (b, a) };
+    out[..N].copy_from_slice(first);
+    out[N..2 * N].copy_from_slice(second);
 }
 
 /// Pairwise Transient Key (64 bytes): KCK(16) || KEK(16) || TK(32).
@@ -84,13 +77,16 @@ pub fn compute_ptk(
     a_nonce: &Nonce,
     s_nonce: &Nonce,
 ) -> [u8; PTK_LEN] {
-    let mut message = sorted_concat(&aa.as_bytes(), &spa.as_bytes());
-    message.extend_from_slice(&sorted_concat(&a_nonce.as_bytes(), &s_nonce.as_bytes()));
+    let aa_bytes = aa.as_bytes();
+    let spa_bytes = spa.as_bytes();
+    let a_nonce_bytes = a_nonce.as_bytes();
+    let s_nonce_bytes = s_nonce.as_bytes();
+    let mut message = [0u8; 76];
 
-    let out = sha1_prf(pmk, PRF_LABEL, &message, PTK_LEN);
-    let mut ptk = [0u8; PTK_LEN];
-    ptk.copy_from_slice(out.as_slice());
-    ptk
+    copy_sorted_pair(&aa_bytes, &spa_bytes, &mut message[..12]);
+    copy_sorted_pair(&a_nonce_bytes, &s_nonce_bytes, &mut message[12..]);
+
+    sha1_prf(pmk, PRF_LABEL, &message)
 }
 
 /// Key Confirmation Key: PTK[0..16].
@@ -120,16 +116,33 @@ pub fn compute_mic(kck: &[u8; KCK_LEN], frame: &[u8], frame_len: usize) -> [u8; 
 /// Verifies the MIC carried in handshake M2. Returns [`CrackResult::Success`]
 /// when a derived MIC matches the captured one. Malformed handshakes (MIC
 /// offset outside the captured frame) yield [`CrackResult::Failed`].
-pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> CrackResult {
-    let mic_offset = handshake.m2.mic_offset_within_raw;
-    let Some(mic_end) = mic_offset.checked_add(MIC_LEN) else {
-        return CrackResult::Failed;
-    };
-    if mic_end > handshake.m2.raw.len() {
-        return CrackResult::Failed;
+/// Compute the MIC while treating the captured Key MIC field as zero,
+/// without allocating or cloning the complete EAPOL frame.
+fn compute_mic_with_zeroed_field(
+    kck: &[u8; KCK_LEN],
+    frame: &[u8],
+    mic_offset: usize,
+) -> Option<[u8; MIC_LEN]> {
+    let mic_end = mic_offset.checked_add(MIC_LEN)?;
+    if mic_end > frame.len() {
+        return None;
     }
 
-    let pmk = pmk_from_psk(&candidate.password, &handshake.ssid);
+    let mut mac = HmacSha1::new_from_slice(kck).expect("HMAC accepts any key length");
+    mac.update(&frame[..mic_offset]);
+    mac.update(&[0u8; MIC_LEN]);
+    mac.update(&frame[mic_end..]);
+
+    let digest = mac.finalize().into_bytes();
+    let mut mic = [0u8; MIC_LEN];
+    mic.copy_from_slice(&digest[..MIC_LEN]);
+    Some(mic)
+}
+
+/// Verify a candidate borrowed from the engine's source, avoiding a candidate
+/// allocation on every failed verification.
+pub(crate) fn verify_handshake_password(handshake: &Handshake, password: &[u8]) -> CrackResult {
+    let pmk = pmk_from_psk(password, &handshake.ssid);
     let ptk = compute_ptk(
         &pmk,
         &handshake.ap_mac,
@@ -138,18 +151,26 @@ pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> Crac
         &handshake.s_nonce,
     );
     let kck = kck_for_ptk(&ptk);
+    let Some(mic) = compute_mic_with_zeroed_field(
+        &kck,
+        &handshake.m2.raw,
+        handshake.m2.mic_offset_within_raw,
+    ) else {
+        return CrackResult::Failed;
+    };
 
-    let mut raw = handshake.m2.raw.clone();
-    raw[mic_offset..mic_end].fill(0);
-
-    let mic = compute_mic(&kck, &raw, raw.len());
     if mic == handshake.m2.key_mic {
         CrackResult::Success {
-            password: candidate.password.clone(),
+            password: password.to_vec(),
         }
     } else {
         CrackResult::Failed
     }
+}
+
+/// Test one candidate password against a captured 4-way handshake.
+pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> CrackResult {
+    verify_handshake_password(handshake, &candidate.password)
 }
 
 #[cfg(test)]
