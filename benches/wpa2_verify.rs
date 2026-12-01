@@ -45,8 +45,7 @@ fn synthetic_handshake() -> Handshake {
 }
 
 fn run_once(engine: &CrackEngine, handshake: &Handshake, path: &Path) -> Duration {
-    let mut source =
-        WordlistSource::open(path.clone()).expect("open synthetic benchmark wordlist");
+    let mut source = WordlistSource::open(path.to_path_buf()).expect("open synthetic benchmark wordlist");
     let started = Instant::now();
     let outcome = engine
         .run(handshake, &mut source, |_| true)
@@ -106,10 +105,8 @@ fn main() {
 
     let sequential_median = median(&mut sequential_timings);
     let automatic_median = median(&mut automatic_timings);
-    let sequential_rate =
-        CANDIDATES as f64 / sequential_median.as_secs_f64().max(f64::EPSILON);
-    let automatic_rate =
-        CANDIDATES as f64 / automatic_median.as_secs_f64().max(f64::EPSILON);
+    let sequential_rate = CANDIDATES as f64 / sequential_median.as_secs_f64().max(f64::EPSILON);
+    let automatic_rate = CANDIDATES as f64 / automatic_median.as_secs_f64().max(f64::EPSILON);
     let speedup = automatic_rate / sequential_rate;
 
     println!(
