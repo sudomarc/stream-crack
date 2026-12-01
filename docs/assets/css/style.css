@@ -560,3 +560,7 @@ h1, h2, h3 { margin: 0; line-height: 1.08; }
   .release-content h2 { font-size: 24px; }
   .changelog-actions { margin-left: 29px; }
 }
+
+@media (min-width: 821px) {
+  .mobile-menu { display: none !important; }
+}
