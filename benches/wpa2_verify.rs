@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use streamcrack::crypto::{compute_mic, compute_ptk, kck_for_ptk, pmk_from_psk};
