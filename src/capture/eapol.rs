@@ -272,7 +272,7 @@ pub fn extract_from_packet(link_type: u32, payload: &[u8]) -> Option<EapolCandid
     }
 
     let eapol_len = usize::from(u16::from_be_bytes([header[2], header[3]]));
-    if eapol_len < 99 {
+    if eapol_len < 95 {
         return None;
     }
     let eapol_end = header_end.checked_add(eapol_len)?;
