@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn verify_handshake_rejects_malformed_mic_offset() {
         let (mut handshake, candidate) = handshake(b"malformed", b"pw");
-        handshake.m2.mic_offset_within_raw = handshake.m2.raw.len() + 1;
+        handshake.m2.mic_offset_within_raw = usize::MAX;
         assert_eq!(
             verify_handshake(&handshake, &candidate),
             CrackResult::Failed
