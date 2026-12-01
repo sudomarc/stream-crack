@@ -44,18 +44,15 @@ fn synthetic_handshake() -> Handshake {
 }
 
 fn main() {
-    let path = std::env::temp_dir().join(format!(
-        "streamcrack-benchmark-{}.txt",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("streamcrack-benchmark-{}.txt", std::process::id()));
     let candidates = (0..CANDIDATES)
         .map(|index| format!("benchmark-wrong-{index:04}\n"))
         .collect::<String>();
     fs::write(&path, candidates).expect("write synthetic benchmark wordlist");
 
     let handshake = synthetic_handshake();
-    let mut source = WordlistSource::open(PathBuf::from(&path))
-        .expect("open synthetic benchmark wordlist");
+    let mut source =
+        WordlistSource::open(PathBuf::from(&path)).expect("open synthetic benchmark wordlist");
     let engine = CrackEngine::new(CrackConfig {
         max_candidates: CANDIDATES as u64,
         progress_every: CANDIDATES as u64,
