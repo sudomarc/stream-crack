@@ -1,22 +1,19 @@
 Package: streamcrack
-Version: 1.0.3-1
+Version: 1.1.0-1
 Architecture: amd64
 Maintainer: StreamCrack Team <release@streamcrack.example.org>
 Installed-Size: 1800
 Depends: libc6 (>= 2.35)
-Filename: pool/main/s/streamcrack/streamcrack_1.0.3-1_amd64.deb
-Size: 396388
-MD5sum: 9ba489d5450e8e8c0b74b93b4d1065bf
-SHA1: c2335cebcbfb1c184c11b543ecb5a4462634f8b7
-SHA256: 6d6264f111dea59aba2ff10cfb181125688200400bbefa46bfe5cf98a634543b
+Filename: pool/main/s/streamcrack/streamcrack_1.1.0-1_amd64.deb
+Size: 409440
+MD5sum: 0e738cea571f410e28a0d7b4d3c002ce
+SHA1: ac77c65637d9a26bc77df4da1f359c600e1976e6
+SHA256: e31735813a046588459d1e0fba03c09dcf5390007c23d9f3446c0c064534af84
 Section: net
 Priority: optional
 Homepage: https://sudomarc.github.io/stream-crack/
 Description: WPA2 Wi-Fi password auditing and recovery tool
- StreamCrack is an offline WPA2 Wi-Fi password auditing and recovery tool.
- It inspects local PCAP/PCAPNG capture files for metadata, extracts WPA2
- 4-way handshakes, and performs authorized offline PSK recovery
- (dictionary or mask cracking) against captured handshakes. It features a
- keyboard-driven terminal interface and does not perform live capture,
- packet injection, or deauthentication.
+ StreamCrack inspects local PCAP/PCAPNG captures, extracts compatible WPA2
+ EAPOL-Key handshake data, and verifies PSK candidates offline by wordlist
+ or mask. It does not perform live capture, packet injection, or deauthentication.
 
