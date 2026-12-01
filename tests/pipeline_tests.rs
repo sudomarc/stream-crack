@@ -314,6 +314,51 @@ fn pipeline_enforces_candidate_cap() {
 }
 
 #[test]
+fn pipeline_limit_counts_only_handshakes_with_verified_candidates() {
+    let mut capture = handshake_capture(105);
+    let records = capture[24..].to_vec();
+    capture.extend_from_slice(&records);
+    let path = write_fixture("pcap", &capture);
+
+    let file = File::open(&path).unwrap();
+    let mut reader = CaptureReader::new(file, &default_limits()).unwrap();
+    let pipeline = Pipeline::new(PipelineConfig {
+        max_candidates: 3,
+        batch_size: 2,
+        max_handshakes: 64,
+        max_memory_bytes: 256 * 1024 * 1024,
+        max_packet_size: 64 * 1024,
+        extractor_config: ExtractorConfig::default(),
+    });
+
+    let wordlist_path = env::temp_dir().join("pipeline-handshake-limit.txt");
+    {
+        let mut file = File::create(&wordlist_path).unwrap();
+        writeln!(file, "password-one").unwrap();
+        writeln!(file, "password-two").unwrap();
+        writeln!(file, "password-three").unwrap();
+    }
+    let mut source = WordlistSource::open(wordlist_path.clone()).unwrap();
+    let outcome = pipeline
+        .run(&mut source, &mut reader, |_: Progress| true)
+        .unwrap();
+
+    match outcome {
+        PipelineOutcome::LimitReached {
+            tested,
+            handshakes_tested,
+        } => {
+            assert_eq!(tested, 3);
+            assert_eq!(handshakes_tested, 1);
+        }
+        other => panic!("expected LimitReached between handshakes, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_file(&wordlist_path);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn pipeline_cancellation_via_progress() {
     let capture = handshake_capture(105);
     let path = write_fixture("pcap", &capture);
