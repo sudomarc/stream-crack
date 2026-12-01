@@ -66,13 +66,13 @@ fn handshake_capture(network: u32) -> Vec<u8> {
     // Frame 1: message 1 (nonce_a, zero MIC)
     let nonce_a = [0x11u8; 32];
     let mut f1 = dot11_data_frame(&a1, &a2, &a3, false);
-    f1.extend_from_slice(&eapol_key_message(&nonce_a, &[0x00u8; 16], 0x002A));
+    f1.extend_from_slice(&eapol_key_message(&nonce_a, &[0x00u8; 16], 0x008A));
 
     // Frame 2: message 2 (nonce_b, valid MIC)
     let nonce_b = [0x22u8; 32];
     let mic = [0x33u8; 16];
     let mut f2 = dot11_data_frame(&a1, &a2, &a3, false);
-    f2.extend_from_slice(&eapol_key_message(&nonce_b, &mic, 0x004A));
+    f2.extend_from_slice(&eapol_key_message(&nonce_b, &mic, 0x010A));
 
     let f1_len = f1.len() as u32;
     let f2_len = f2.len() as u32;
@@ -632,11 +632,11 @@ fn pipeline_pcapng_format() {
     }
     let nonce_a = [0x11u8; 32];
     let mut f1 = dot11_data_frame(&a1, &a2, &a3, false);
-    f1.extend_from_slice(&eapol_key_message(&nonce_a, &[0x00u8; 16], 0x002A));
+    f1.extend_from_slice(&eapol_key_message(&nonce_a, &[0x00u8; 16], 0x008A));
     let nonce_b = [0x22u8; 32];
     let mic = [0x33u8; 16];
     let mut f2 = dot11_data_frame(&a1, &a2, &a3, false);
-    f2.extend_from_slice(&eapol_key_message(&nonce_b, &mic, 0x004A));
+    f2.extend_from_slice(&eapol_key_message(&nonce_b, &mic, 0x010A));
 
     let f1_len = f1.len() as u32;
     let f2_len = f2.len() as u32;

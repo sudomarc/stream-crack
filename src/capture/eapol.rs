@@ -230,12 +230,18 @@ pub struct EapolCandidate {
 impl EapolCandidate {
     /// True for a pairwise M1 (ACK set, MIC clear).
     pub fn is_message1(&self) -> bool {
-        self.key_info & 0x0008 != 0 && self.key_info & 0x0020 != 0 && self.key_info & 0x0040 == 0
+        self.key_info & 0x0008 != 0
+            && self.key_info & 0x0007 == 0x0002
+            && self.key_info & 0x0080 != 0
+            && self.key_info & 0x0100 == 0
     }
 
     /// True for a pairwise M2 (ACK clear, MIC set).
     pub fn is_message2(&self) -> bool {
-        self.key_info & 0x0008 != 0 && self.key_info & 0x0020 == 0 && self.key_info & 0x0040 != 0
+        self.key_info & 0x0008 != 0
+            && self.key_info & 0x0007 == 0x0002
+            && self.key_info & 0x0080 == 0
+            && self.key_info & 0x0100 != 0
     }
 }
 
@@ -347,9 +353,9 @@ pub fn extract_beacon_bssid_ssid(link_type: u32, payload: &[u8]) -> Option<([u8;
 
 /// Reassemble WPA2 4-way handshakes from packet records.
 ///
-/// Uses the first two EAPOL-Key messages seen per unicast MAC pair (order in
-/// the capture). PTK computation sorts both MACs and nonces internally, so
-/// message direction does not matter. The SSID is taken from beacons
+/// Selects pairwise M1 and M2 messages per unicast MAC pair using the
+/// descriptor-version, ACK, and MIC Key Information bits. PTK computation
+/// sorts both MACs and nonces internally, so endpoint direction does not matter. The SSID is taken from beacons
 /// announcing either endpoint, or left empty when no beacon was seen — an
 /// empty SSID still derives a valid PMK (PBKDF2 salt can be empty).
 pub fn extract_handshakes(records: &[PacketRecord]) -> Vec<Handshake> {
@@ -481,7 +487,7 @@ mod tests {
         let mic = [0x6Bu8; 16];
         let frame = dot11_data_frame(&a1, &a2, &a3, false);
         let mut payload = frame.clone();
-        payload.extend_from_slice(&eapol_key_message(&nonce, &mic, 0x004A));
+        payload.extend_from_slice(&eapol_key_message(&nonce, &mic, 0x010A));
 
         let cand = extract_from_packet(105, &payload).expect("raw 802.11 EAPOL extracted");
         assert!((cand.mac_a == a2 && cand.mac_b == a3) || (cand.mac_a == a3 && cand.mac_b == a2));
@@ -500,7 +506,7 @@ mod tests {
         let mic = [0x7Du8; 16];
         let dot11 = dot11_data_frame(&a1, &a2, &a3, true);
         let mut payload = radiotap(0x00000004, &dot11);
-        payload.extend_from_slice(&eapol_key_message(&nonce, &mic, 0x004A));
+        payload.extend_from_slice(&eapol_key_message(&nonce, &mic, 0x010A));
 
         let cand = extract_from_packet(127, &payload).expect("radiotap EAPOL extracted");
         assert!((cand.mac_a == a2 && cand.mac_b == a3) || (cand.mac_a == a3 && cand.mac_b == a2));
@@ -579,10 +585,10 @@ mod tests {
         let a3 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
         let nonce = [0x5Au8; 32];
         let mic = [0x6Bu8; 16];
-        let m2 = eapol_key_message(&nonce, &mic, 0x004A);
+        let m2 = eapol_key_message(&nonce, &mic, 0x010A);
 
         let mut p1 = dot11_data_frame(&a1, &a2, &a3, false);
-        p1.extend_from_slice(&eapol_key_message(&[0x11u8; 32], &[0x22u8; 16], 0x002A));
+        p1.extend_from_slice(&eapol_key_message(&[0x11u8; 32], &[0x22u8; 16], 0x008A));
         let mut p2 = dot11_data_frame(&a1, &a2, &a3, false);
         p2.extend_from_slice(&m2);
 

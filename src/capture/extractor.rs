@@ -281,7 +281,7 @@ mod tests {
 
         // First EAPOL (message 1)
         let mut p1 = dot11_data_frame(&a1, &a2, &a3, false);
-        p1.extend_from_slice(&eapol_key_message(&nonce1, &[0x00u8; 16], 0x002A));
+        p1.extend_from_slice(&eapol_key_message(&nonce1, &[0x00u8; 16], 0x008A));
         let rec1 = PacketRecord {
             index: 0,
             timestamp: 0,
@@ -296,7 +296,7 @@ mod tests {
 
         // Second EAPOL (message 2) - should emit handshake
         let mut p2 = dot11_data_frame(&a1, &a2, &a3, false);
-        p2.extend_from_slice(&eapol_key_message(&nonce2, &mic, 0x004A));
+        p2.extend_from_slice(&eapol_key_message(&nonce2, &mic, 0x010A));
         let rec2 = PacketRecord {
             index: 1,
             timestamp: 0,
@@ -321,7 +321,7 @@ mod tests {
 
         // Only first EAPOL
         let mut p1 = dot11_data_frame(&a1, &a2, &a3, false);
-        p1.extend_from_slice(&eapol_key_message(&nonce1, &[0x00u8; 16], 0x002A));
+        p1.extend_from_slice(&eapol_key_message(&nonce1, &[0x00u8; 16], 0x008A));
         let rec1 = PacketRecord {
             index: 0,
             timestamp: 0,
@@ -353,7 +353,7 @@ mod tests {
             let bssid = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, (i * 2) as u8];
             let sta = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, (i * 2 + 1) as u8];
             let mut p = dot11_data_frame(&bssid, &sta, &bssid, false);
-            p.extend_from_slice(&eapol_key_message(&[0x11u8; 32], &[0x00u8; 16], 0x002A));
+            p.extend_from_slice(&eapol_key_message(&[0x11u8; 32], &[0x00u8; 16], 0x008A));
             let rec = PacketRecord {
                 index: i,
                 timestamp: 0,
