@@ -1,11 +1,12 @@
 {
   "name": "StreamCrack",
   "short_name": "StreamCrack",
-  "description": "Outil open source d'audit et de récupération de mots de passe Wi-Fi WPA2",
+  "description": "Outil Rust d'audit Wi-Fi WPA2 autorisé et hors ligne.",
   "start_url": "/stream-crack/",
+  "scope": "/stream-crack/",
   "display": "standalone",
-  "background_color": "#0a0b0f",
-  "theme_color": "#0a0b0f",
+  "background_color": "#0b100d",
+  "theme_color": "#0b100d",
   "icons": [
     {
       "src": "/stream-crack/assets/images/logo.svg",

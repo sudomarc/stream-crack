@@ -32,6 +32,9 @@ jobs:
       - name: Validate shell scripts
         run: bash -n scripts/*.sh
 
+      - name: Validate website
+        run: python3 scripts/validate-site.py
+
       - name: Test GitHub Pages version rendering
         shell: bash
         run: |
