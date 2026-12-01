@@ -143,8 +143,6 @@ where
             let sender = sender.clone();
             let next = &next;
             let cancelled = &cancelled;
-            let handshake = handshake;
-            let candidates = candidates;
             scope.spawn(move || {
                 loop {
                     if cancelled.load(Ordering::Acquire) {
@@ -284,7 +282,7 @@ impl CrackEngine {
                         candidates.push(candidate);
                     }
                     Some(_) => {
-                        if tested % self.config.progress_every == 0 && !progress(tested) {
+                        if tested.is_multiple_of(self.config.progress_every) && !progress(tested) {
                             return Ok(CrackOutcome::Aborted { tested });
                         }
                     }
@@ -308,7 +306,7 @@ impl CrackEngine {
                 self.config.worker_count,
                 |completed| {
                     let count = tested + completed as u64;
-                    count % self.config.progress_every != 0 || progress(count)
+                    !count.is_multiple_of(self.config.progress_every) || progress(count)
                 },
             );
             tested += outcome.completed() as u64;
