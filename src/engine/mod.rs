@@ -321,7 +321,8 @@ impl Pipeline {
     ///
     /// `source` provides password candidates in batches.
     /// `reader` provides packet records from the capture file.
-    /// `progress` receives progress updates; return `false` to abort.
+    /// `progress` receives an initial snapshot and snapshots before and after
+    /// candidate verification; return `false` to abort promptly.
     pub fn run<R, S, F>(
         &self,
         source: &mut S,
@@ -444,6 +445,23 @@ impl Pipeline {
         let mut tested = 0u64;
         let mut handshakes_tested = 0usize;
         let mut batches_completed = 0u64;
+        let estimated_memory =
+            Self::estimate_memory(&extractor, &handshakes, self.config.batch_size);
+        let progress_snapshot =
+            |candidates_tested, batches_completed, current_handshake| Progress {
+                candidates_tested,
+                batches_completed,
+                handshakes_ready: handshakes.len(),
+                current_handshake,
+                estimated_memory,
+            };
+
+        // Report the initial state so cancellation is honored before the first
+        // candidate is verified.
+        if !progress(progress_snapshot(0, 0, 0)) {
+            return Ok(PipelineOutcome::Aborted { tested: 0 });
+        }
+
         for (handshake_idx, handshake) in handshakes.iter().enumerate() {
             let mut current_handshake_tested = false;
             if handshake_idx > 0 {
@@ -473,6 +491,15 @@ impl Pipeline {
                 }
 
                 for candidate in batch {
+                    // Check cancellation before each verification, including
+                    // when a signal arrives while a batch is being generated.
+                    if !progress(progress_snapshot(
+                        tested,
+                        batches_completed,
+                        handshake_idx,
+                    )) {
+                        return Ok(PipelineOutcome::Aborted { tested });
+                    }
                     if !is_valid_psk_candidate(&candidate) {
                         continue;
                     }
@@ -496,22 +523,19 @@ impl Pipeline {
                             handshake_idx,
                         });
                     }
+
+                    // Report after every completed candidate so the CLI can
+                    // refresh on a clock, independent of the source batch size.
+                    if !progress(progress_snapshot(
+                        tested,
+                        batches_completed,
+                        handshake_idx,
+                    )) {
+                        return Ok(PipelineOutcome::Aborted { tested });
+                    }
                 }
 
                 batches_completed += 1;
-                if !progress(Progress {
-                    candidates_tested: tested,
-                    batches_completed,
-                    handshakes_ready: handshakes.len(),
-                    current_handshake: handshake_idx,
-                    estimated_memory: Self::estimate_memory(
-                        &extractor,
-                        &handshakes,
-                        self.config.batch_size,
-                    ),
-                }) {
-                    return Ok(PipelineOutcome::Aborted { tested });
-                }
             }
         }
 
