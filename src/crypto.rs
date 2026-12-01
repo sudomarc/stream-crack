@@ -24,7 +24,6 @@ const PTK_MESSAGE_LEN: usize = 76;
 const KCK_LEN: usize = 16;
 const MIC_LEN: usize = 16;
 const PRF_LABEL: &[u8] = b"Pairwise key expansion";
-const PRF_INPUT_LEN: usize = PRF_LABEL.len() + 1 + PTK_MESSAGE_LEN + 1;
 
 /// PMK from a candidate PSK and the network SSID (salt).
 pub fn pmk_from_psk(password: &[u8], ssid: &[u8]) -> [u8; PMK_LEN] {
@@ -38,34 +37,46 @@ pub fn pmk_from_psk(password: &[u8], ssid: &[u8]) -> [u8; PMK_LEN] {
 /// Each output block is HMAC-SHA1(K, label || 0x00 || message || counter),
 /// with an 8-bit counter starting at zero. This is not the iterative
 /// A(i)-chain construction used by TLS P_hash.
-fn sha1_prf(key: &[u8], message: &[u8; PTK_MESSAGE_LEN]) -> [u8; PTK_LEN] {
-    let mut input = [0u8; PRF_INPUT_LEN];
-    let prefix_len = PRF_LABEL.len() + 1 + PTK_MESSAGE_LEN;
-    input[..PRF_LABEL.len()].copy_from_slice(PRF_LABEL);
-    input[PRF_LABEL.len()] = 0;
-    input[PRF_LABEL.len() + 1..prefix_len].copy_from_slice(message);
+fn sha1_prf(
+    key: &[u8],
+    label: &[u8],
+    message: &[u8],
+    out_len: usize,
+) -> Vec<u8> {
+    let mut input = Vec::with_capacity(label.len() + 1 + message.len() + 1);
+    input.extend_from_slice(label);
+    input.push(0x00);
+    input.extend_from_slice(message);
 
-    let mut out = [0u8; PTK_LEN];
-    let mut written = 0;
+    let input_len = input.len();
+    let mut out = Vec::with_capacity(out_len);
     let mut counter = 0u8;
-
-    while written < PTK_LEN {
-        input[prefix_len] = counter;
+    while out.len() < out_len {
+        input.push(counter);
         let mut mac = HmacSha1::new_from_slice(key).expect("HMAC accepts any key length");
         mac.update(&input);
         let block = mac.finalize().into_bytes();
+        input.truncate(input_len);
 
-        let take = (PTK_LEN - written).min(block.len());
-        out[written..written + take].copy_from_slice(&block[..take]);
-        written += take;
-
-        if written < PTK_LEN {
+        let take = (out_len - out.len()).min(block.len());
+        out.extend_from_slice(&block[..take]);
+        if out.len() < out_len {
             counter = counter
                 .checked_add(1)
                 .expect("SHA1-PRF output exceeds its 8-bit counter space");
         }
     }
     out
+}
+
+fn compute_ptk_from_message(
+    pmk: &[u8; PMK_LEN],
+    message: &[u8; PTK_MESSAGE_LEN],
+) -> [u8; PTK_LEN] {
+    let output = sha1_prf(pmk, PRF_LABEL, message, PTK_LEN);
+    let mut ptk = [0u8; PTK_LEN];
+    ptk.copy_from_slice(&output);
+    ptk
 }
 
 /// Copy two fixed-size values into `out` in ascending lexicographic order.
@@ -103,7 +114,7 @@ pub fn compute_ptk(
     s_nonce: &Nonce,
 ) -> [u8; PTK_LEN] {
     let message = build_ptk_message(aa, spa, a_nonce, s_nonce);
-    sha1_prf(pmk, &message)
+    compute_ptk_from_message(pmk, &message)
 }
 
 /// Key Confirmation Key: PTK[0..16].
@@ -167,7 +178,7 @@ impl<'a> PreparedHandshake<'a> {
         };
 
         let pmk = pmk_from_psk(password, self.ssid);
-        let ptk = sha1_prf(&pmk, &self.ptk_message);
+        let ptk = compute_ptk_from_message(&pmk, &self.ptk_message);
         let kck = kck_for_ptk(&ptk);
         let mic = compute_mic(&kck, eapol_zeroed, eapol_zeroed.len());
 
