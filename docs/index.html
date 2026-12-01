@@ -108,7 +108,7 @@
     </div>
     <div class="hero-version" aria-label="Version actuelle">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-      <span>Version actuelle : <strong id="currentVersion">1.0.3</strong></span>
+      <span>Version actuelle : <strong id="currentVersion">@@STREAMCRACK_VERSION@@</strong></span>
     </div>
   </div>
 
@@ -125,7 +125,7 @@
       </div>
       <div class="terminal-line">
         <span class="terminal-prompt">▸</span>
-        <span class="terminal-output">StreamCrack v1.0.3 — Inspection de capture WPA2</span>
+        <span class="terminal-output">StreamCrack v@@STREAMCRACK_VERSION@@ — Inspection de capture WPA2</span>
       </div>
       <div class="terminal-line">
         <span class="terminal-label">format:</span>
@@ -705,7 +705,7 @@ gpg --verify /tmp/streamcrack-InRelease
       </nav>
     </div>
     <div class="footer-bottom">
-      <p>StreamCrack v<span id="footerVersion">1.0.3</span> — <a href="https://github.com/sudomarc/stream-crack/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Licence MIT</a> — <em>Utilisation autorisée uniquement sur réseaux dont vous possédez l'autorisation d'audit.</em></p>
+      <p>StreamCrack v<span id="footerVersion">@@STREAMCRACK_VERSION@@</span> — <a href="https://github.com/sudomarc/stream-crack/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Licence MIT</a> — <em>Utilisation autorisée uniquement sur réseaux dont vous possédez l'autorisation d'audit.</em></p>
     </div>
   </div>
 </footer>
@@ -899,12 +899,7 @@ gpg --verify /tmp/streamcrack-InRelease
   });
 })();
 
-// Update version displays from a single source
-(function() {
-  const version = '1.0.3';
-  document.getElementById('currentVersion').textContent = version;
-  document.getElementById('footerVersion').textContent = version;
-})();
+// Version labels are rendered at publication time from Cargo.toml.
 </script>
 </body>
 </html>
