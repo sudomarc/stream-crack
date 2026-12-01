@@ -63,9 +63,7 @@ pub trait CandidateSource {
 
 /// Consume one source item to determine whether candidates remain beyond a
 /// configured verification limit. The item is deliberately not verified.
-fn has_remaining_candidate<S: CandidateSource + ?Sized>(
-    source: &mut S,
-) -> Result<bool, io::Error> {
+fn has_remaining_candidate<S: CandidateSource + ?Sized>(source: &mut S) -> Result<bool, io::Error> {
     while let Some(candidate) = source.next()? {
         if is_valid_psk_candidate(&candidate) {
             return Ok(true);
@@ -907,7 +905,6 @@ mod tests {
 
     const MIC_LEN: usize = 16;
 
-
     #[test]
     fn remaining_candidate_check_ignores_invalid_psks() {
         let mut invalid = MaskSource::new("?d", 10).unwrap();
@@ -1067,9 +1064,7 @@ mod tests {
         .unwrap();
         let mut source = MaskSource::new("?d", 10).unwrap();
         let pipeline = Pipeline::new(PipelineConfig::default());
-        let outcome = pipeline
-            .run(&mut source, &mut reader, |_| true)
-            .unwrap();
+        let outcome = pipeline.run(&mut source, &mut reader, |_| true).unwrap();
 
         assert!(matches!(outcome, PipelineOutcome::NoHandshake));
     }
