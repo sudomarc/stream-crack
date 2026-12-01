@@ -115,8 +115,12 @@ jobs:
       - name: Release build
         run: cargo build --release --locked
 
-      - name: Benchmark WPA2 verification engine
-        run: cargo bench --bench wpa2_verify
+      - name: Compare baseline and optimized WPA2 engine
+        run: |
+          cargo bench --bench wpa2_verify
+          git fetch origin fix/ieee80211i-sha1-prf
+          git worktree add /tmp/streamcrack-optimized FETCH_HEAD
+          cargo bench --manifest-path /tmp/streamcrack-optimized/Cargo.toml --bench wpa2_verify
 
   version:
     name: Calculate and tag the next version
