@@ -9,6 +9,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use crate::capture::CaptureReader;
+use crate::charset::{CharsetSource, CharsetSpec};
 use crate::cli::Cli;
 use crate::config::Config;
 use crate::domain::classify_link_type;
@@ -20,14 +21,15 @@ use crate::engine::{
 use crate::error::{Error, Result};
 use crate::tui;
 
-/// Run the application from a parsed [`Cli`].
-///
-/// Returns an [`ExitCode`] suitable for the process exit status.
+/// Run the application from a parsed `Cli`.
 pub fn run(cli: Cli) -> ExitCode {
     let want_tui = cli.tui;
     let want_crack = cli.crack;
     let wordlist = cli.wordlist.clone();
     let mask = cli.mask.clone();
+    let charset = cli.charset.clone();
+    let length = cli.length.clone();
+    let mask_file = cli.mask_file.clone();
     let config = cli.into_config();
     if let Err(err) = config.validate() {
         eprintln!("configuration error: {err}");
@@ -35,7 +37,7 @@ pub fn run(cli: Cli) -> ExitCode {
     }
 
     if want_crack {
-        return match run_crack(&config, wordlist, mask) {
+        return match run_crack(&config, wordlist, mask, charset, length, mask_file) {
             Ok(outcome) => match outcome {
                 CrackOutcome::Found { password, tested } => {
                     let text = String::from_utf8_lossy(&password);
@@ -108,11 +110,7 @@ pub fn run(cli: Cli) -> ExitCode {
     }
 }
 
-/// Inspect a capture file according to [`Config`].
-///
-/// This is the top-level entry point for the data flow:
-/// local path -> bounded reader -> validated records -> metadata classifier ->
-/// sanitized domain model -> TUI and/or JSON report.
+/// Inspect a capture file according to `Config`.
 pub fn inspect(config: &Config) -> Result<CaptureSummary> {
     let metadata = std::fs::metadata(&config.input)?;
     if metadata.len() > config.limits.max_file_size {
@@ -150,7 +148,6 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
 
     for record in &mut reader {
         let record = record?;
-
         if summary.packet_count >= config.limits.max_record_count {
             return Err(Error::LimitExceeded {
                 message: format!(
@@ -159,13 +156,11 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
                 ),
             });
         }
-
         summary.packet_count += 1;
         summary.captured_bytes += u64::from(record.caplen);
         summary.offered_bytes += u64::from(record.orig_len);
         summary.first_timestamp = summary.first_timestamp.or(Some(record.timestamp));
         summary.last_timestamp = Some(record.timestamp);
-
         summary.frames.push(FrameMetadata {
             index: record.index,
             timestamp: record.timestamp,
@@ -181,8 +176,6 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
 }
 
 /// Write a sanitized JSON report of `summary` to `output`.
-///
-/// Only metadata is serialized: no packet payloads, keys, or credentials.
 fn write_report(summary: &CaptureSummary, output: &std::path::Path) -> Result<()> {
     let mut file = File::create(output)?;
     serde_json::to_writer_pretty(&mut file, summary)?;
@@ -190,15 +183,14 @@ fn write_report(summary: &CaptureSummary, output: &std::path::Path) -> Result<()
     Ok(())
 }
 
-/// Offline WPA2 PSK recovery against one capture file.
-///
-/// Streams packets from the capture, extracts handshakes incrementally,
-/// and verifies candidates from `--wordlist` or `--mask` against them
-/// using a bounded-memory pipeline with batching and progress reporting.
+/// Offline WPA2 PSK verification using one configured candidate source.
 fn run_crack(
     config: &Config,
     wordlist: Option<std::path::PathBuf>,
     mask: Option<String>,
+    charset: Option<String>,
+    length: Option<String>,
+    mask_file: Option<std::path::PathBuf>,
 ) -> Result<CrackOutcome> {
     let metadata = std::fs::metadata(&config.input)?;
     if metadata.len() > config.limits.max_file_size {
@@ -215,14 +207,24 @@ fn run_crack(
     let file = File::open(&config.input)?;
     let mut reader = CaptureReader::new(file, &config.limits)?;
 
-    let mut source: Box<dyn BatchedCandidateSource> = match (wordlist, mask) {
-        (Some(path), None) => Box::new(WordlistSource::open(path)?),
-        (None, Some(pattern)) => Box::new(MaskSource::new(&pattern, u64::MAX)?),
-        _ => unreachable!("CLI validation ensures exactly one of --wordlist/--mask"),
+    let mut source: Box<dyn BatchedCandidateSource> = match (wordlist, mask, charset, length, mask_file) {
+        (Some(path), None, None, None, None) => Box::new(WordlistSource::open(path)?),
+        (None, Some(pattern), None, None, None) => Box::new(MaskSource::new(&pattern, u64::MAX)?),
+        (None, None, Some(charset), Some(length), None) => {
+            let spec = CharsetSpec::from_parts(&charset, &length)?;
+            Box::new(CharsetSource::new(spec, 10_000_000)?)
+        }
+        (None, None, None, None, Some(path)) => {
+            let contents = std::fs::read_to_string(path)?;
+            let spec = CharsetSpec::parse_config(&contents)?;
+            Box::new(CharsetSource::new(spec, 10_000_000)?)
+        }
+        _ => return Err(Error::Configuration {
+            message: "choose exactly one candidate source".to_string(),
+        }),
     };
 
     let pipeline = Pipeline::new(PipelineConfig {
-        // Candidate count is a workload limit, not a proxy for bytes of RAM.
         max_candidates: 10_000_000,
         batch_size: 256,
         max_handshakes: 64,
@@ -245,11 +247,10 @@ fn run_crack(
     })?;
     eprintln!();
 
-    // Convert PipelineOutcome to CrackOutcome for compatibility
     match outcome {
-        PipelineOutcome::Found {
-            password, tested, ..
-        } => Ok(CrackOutcome::Found { password, tested }),
+        PipelineOutcome::Found { password, tested, .. } => {
+            Ok(CrackOutcome::Found { password, tested })
+        }
         PipelineOutcome::NotFound { tested, .. } => Ok(CrackOutcome::NotFound { tested }),
         PipelineOutcome::Aborted { tested } => Ok(CrackOutcome::Aborted { tested }),
     }
