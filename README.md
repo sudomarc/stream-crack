@@ -25,6 +25,7 @@ Exact implementation choices and supported workflows are tracked in the technica
     cargo build --release
 
 ## Documentation
+- Changelog: CHANGELOG.md and the [website version history](https://sudomarc.github.io/stream-crack/changelog.html)
 - Technical specification: docs/SPECIFICATION.md
 - Architecture: docs/ARCHITECTURE.md
 - Roadmap: docs/ROADMAP.md
