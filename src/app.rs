@@ -159,6 +159,21 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
     };
     let link_types = reader.link_types();
 
+    let packet_reservation = usize::try_from(
+        config
+            .limits
+            .max_packet_size
+            .min(config.limits.max_memory as u64),
+    )
+    .unwrap_or(config.limits.max_memory);
+    let diagnostic_reservation = config.limits.max_memory / 8;
+    let frame_budget = config
+        .limits
+        .max_memory
+        .saturating_sub(packet_reservation)
+        .saturating_sub(diagnostic_reservation);
+    let frame_limit = frame_budget / std::mem::size_of::<FrameMetadata>().max(1);
+
     let mut summary = CaptureSummary {
         source: config.input.clone(),
         format,
@@ -174,11 +189,28 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
 
     for record in &mut reader {
         let record = record?;
-        if summary.packet_count >= config.limits.max_record_count {
+        if summary.frames.len() >= frame_limit {
             return Err(Error::LimitExceeded {
                 message: format!(
-                    "record count exceeds max_record_count {}",
-                    config.limits.max_record_count
+                    "inspection metadata exceeds max_memory {}; frame retention is capped at {frame_limit} records",
+                    config.limits.max_memory
+                ),
+            });
+        }
+        summary
+            .frames
+            .try_reserve_exact(1)
+            .map_err(|err| Error::LimitExceeded {
+                message: format!("unable to retain inspection frame metadata: {err}"),
+            })?;
+        let retained_bytes = summary
+            .frames
+            .capacity()
+            .saturating_mul(std::mem::size_of::<FrameMetadata>());
+        if retained_bytes > frame_budget {
+            return Err(Error::LimitExceeded {
+                message: format!(
+                    "inspection frame metadata allocation {retained_bytes} exceeds its {frame_budget}-byte budget"
                 ),
             });
         }
@@ -197,7 +229,7 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
         });
     }
 
-    summary.diagnostics = reader.diagnostics().to_vec();
+    summary.diagnostics = reader.take_diagnostics();
     Ok(summary)
 }
 
