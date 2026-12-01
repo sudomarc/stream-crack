@@ -7,6 +7,7 @@ use streamcrack::domain::wpa2::{EapolFrame, Handshake, MacAddr, Nonce};
 use streamcrack::engine::{CrackConfig, CrackEngine, CrackOutcome, WordlistSource};
 
 const CANDIDATES: usize = 128;
+const ROUNDS: usize = 5;
 
 fn synthetic_handshake() -> Handshake {
     let ssid = b"SC-Benchmark".to_vec();
@@ -52,27 +53,38 @@ fn main() {
     fs::write(&path, candidates).expect("write synthetic benchmark wordlist");
 
     let handshake = synthetic_handshake();
-    let mut source =
-        WordlistSource::open(PathBuf::from(&path)).expect("open synthetic benchmark wordlist");
     let engine = CrackEngine::new(CrackConfig {
         max_candidates: CANDIDATES as u64,
         progress_every: CANDIDATES as u64,
     });
+    let mut timings = Vec::with_capacity(ROUNDS);
 
-    let started = Instant::now();
-    let outcome = engine
-        .run(&handshake, &mut source, |_| true)
-        .expect("run synthetic benchmark");
-    let elapsed = started.elapsed();
+    for _ in 0..ROUNDS {
+        let mut source =
+            WordlistSource::open(PathBuf::from(&path)).expect("open synthetic benchmark wordlist");
+        let started = Instant::now();
+        let outcome = engine
+            .run(&handshake, &mut source, |_| true)
+            .expect("run synthetic benchmark");
+        let elapsed = started.elapsed();
 
-    assert!(matches!(
-        outcome,
-        CrackOutcome::NotFound { tested } if tested == CANDIDATES as u64
-    ));
-    let candidates_per_second = CANDIDATES as f64 / elapsed.as_secs_f64().max(f64::EPSILON);
+        assert!(matches!(
+            outcome,
+            CrackOutcome::NotFound { tested } if tested == CANDIDATES as u64
+        ));
+        timings.push(elapsed);
+    }
+
+    timings.sort_unstable();
+    let median = timings[ROUNDS / 2];
+    let min = timings[0];
+    let max = timings[ROUNDS - 1];
+    let candidates_per_second = CANDIDATES as f64 / median.as_secs_f64().max(f64::EPSILON);
     println!(
-        "wpa2_verify candidates={CANDIDATES} elapsed_ms={:.3} candidates_per_second={candidates_per_second:.1}",
-        elapsed.as_secs_f64() * 1000.0
+        "wpa2_verify candidates_per_run={CANDIDATES} rounds={ROUNDS} median_ms={:.3} median_candidates_per_second={candidates_per_second:.1} min_ms={:.3} max_ms={:.3}",
+        median.as_secs_f64() * 1000.0,
+        min.as_secs_f64() * 1000.0,
+        max.as_secs_f64() * 1000.0
     );
 
     let _ = fs::remove_file(path);
