@@ -493,11 +493,7 @@ impl Pipeline {
                 for candidate in batch {
                     // Check cancellation before each verification, including
                     // when a signal arrives while a batch is being generated.
-                    if !progress(progress_snapshot(
-                        tested,
-                        batches_completed,
-                        handshake_idx,
-                    )) {
+                    if !progress(progress_snapshot(tested, batches_completed, handshake_idx)) {
                         return Ok(PipelineOutcome::Aborted { tested });
                     }
                     if !is_valid_psk_candidate(&candidate) {
@@ -526,11 +522,7 @@ impl Pipeline {
 
                     // Report after every completed candidate so the CLI can
                     // refresh on a clock, independent of the source batch size.
-                    if !progress(progress_snapshot(
-                        tested,
-                        batches_completed,
-                        handshake_idx,
-                    )) {
+                    if !progress(progress_snapshot(tested, batches_completed, handshake_idx)) {
                         return Ok(PipelineOutcome::Aborted { tested });
                     }
                 }
