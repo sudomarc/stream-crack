@@ -120,16 +120,17 @@ pub fn compute_mic(kck: &[u8; KCK_LEN], frame: &[u8], frame_len: usize) -> [u8; 
 /// Verifies the MIC carried in handshake M2. Returns [`CrackResult::Success`]
 /// when a derived MIC matches the captured one. Malformed handshakes (MIC
 /// offset outside the captured frame) yield [`CrackResult::Failed`].
-pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> CrackResult {
+/// Verify borrowed candidate bytes without allocating a PskCandidate.
+pub(crate) fn verify_handshake_password(handshake: &Handshake, password: &[u8]) -> bool {
     let mic_offset = handshake.m2.mic_offset_within_raw;
     let Some(mic_end) = mic_offset.checked_add(MIC_LEN) else {
-        return CrackResult::Failed;
+        return false;
     };
     if mic_end > handshake.m2.raw.len() {
-        return CrackResult::Failed;
+        return false;
     }
 
-    let pmk = pmk_from_psk(&candidate.password, &handshake.ssid);
+    let pmk = pmk_from_psk(password, &handshake.ssid);
     let ptk = compute_ptk(
         &pmk,
         &handshake.ap_mac,
@@ -143,7 +144,12 @@ pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> Crac
     raw[mic_offset..mic_end].fill(0);
 
     let mic = compute_mic(&kck, &raw, raw.len());
-    if mic == handshake.m2.key_mic {
+    mic == handshake.m2.key_mic
+}
+
+/// Test one candidate password against a captured 4-way handshake.
+pub fn verify_handshake(handshake: &Handshake, candidate: &PskCandidate) -> CrackResult {
+    if verify_handshake_password(handshake, &candidate.password) {
         CrackResult::Success {
             password: candidate.password.clone(),
         }
