@@ -44,7 +44,8 @@ fn synthetic_handshake() -> Handshake {
 }
 
 fn main() {
-    let path = std::env::temp_dir().join(format!("streamcrack-benchmark-{}.txt", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("streamcrack-benchmark-{}.txt", std::process::id()));
     let candidates = (0..CANDIDATES)
         .map(|index| format!("benchmark-wrong-{index:04}\n"))
         .collect::<String>();
