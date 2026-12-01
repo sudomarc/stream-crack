@@ -65,14 +65,13 @@ impl StreamingExtractor {
         self.record_index = record.index;
 
         // Extract SSID from beacons
-        if let Some((bssid, ssid)) =
-            crate::capture::extract_beacon_bssid_ssid(record.link_type, &record.payload).filter(
-                |(bssid, _)| {
-                    self.ssids.len() < self.config.max_concurrent_pairs
-                        || self.ssids.contains_key(bssid)
-                },
-            )
-        {
+        if let Some((bssid, ssid)) = crate::capture::extract_beacon_bssid_ssid(
+            record.link_type,
+            &record.payload,
+        )
+        .filter(|(bssid, _)| {
+            self.ssids.len() < self.config.max_concurrent_pairs || self.ssids.contains_key(bssid)
+        }) {
             self.ssids.entry(bssid).or_insert(ssid);
         }
 

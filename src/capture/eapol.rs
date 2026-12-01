@@ -355,9 +355,8 @@ pub fn extract_beacon_bssid_ssid(link_type: u32, payload: &[u8]) -> Option<([u8;
 pub fn extract_handshakes(records: &[PacketRecord]) -> Vec<Handshake> {
     let mut ssids: HashMap<[u8; 6], Vec<u8>> = HashMap::new();
     for rec in records {
-        if let Some((bssid, ssid)) =
-            extract_beacon_bssid_ssid(rec.link_type, &rec.payload)
-                .filter(|(bssid, _)| ssids.len() < 1024 || ssids.contains_key(bssid))
+        if let Some((bssid, ssid)) = extract_beacon_bssid_ssid(rec.link_type, &rec.payload)
+            .filter(|(bssid, _)| ssids.len() < 1024 || ssids.contains_key(bssid))
         {
             ssids.entry(bssid).or_insert(ssid);
         }
