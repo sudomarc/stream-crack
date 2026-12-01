@@ -1,120 +1,136 @@
-<!DOCTYPE html>
-<html lang="fr">
+<!doctype html>
+<html lang="fr" data-theme="dark">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="Historique des versions et notes de mise à jour de StreamCrack.">
-  <meta name="theme-color" content="#0a0b0f">
-  <title>Journal des versions — StreamCrack</title>
+  <meta name="theme-color" content="#0b100d">
+  <meta name="description" content="Historique des versions de StreamCrack : évolutions du CLI, inspection de captures, sécurité et distribution.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="StreamCrack">
+  <meta property="og:title" content="Journal des versions — StreamCrack">
+  <meta property="og:description" content="Les versions publiées et les évolutions de StreamCrack.">
   <link rel="canonical" href="https://sudomarc.github.io/stream-crack/changelog.html">
-  <link rel="stylesheet" href="/stream-crack/assets/css/style.css?v=20261201-status-changelog">
   <link rel="icon" type="image/svg+xml" href="/stream-crack/assets/images/logo.svg">
+  <link rel="stylesheet" href="/stream-crack/assets/css/style.css?v=20261201-rebuild">
+  <script src="/stream-crack/assets/js/site.js?v=20261201-rebuild" defer></script>
+  <title>Journal des versions — StreamCrack</title>
 </head>
 <body>
-<header class="site-header" role="banner">
-  <nav class="navbar" role="navigation" aria-label="Navigation principale">
-    <a href="/stream-crack/" class="brand" aria-label="StreamCrack - Accueil">
-      <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-        <rect width="32" height="32" rx="6" fill="currentColor" style="color: var(--color-bg);"/>
-        <path d="M8 20c0-4.418 3.582-8 8-8s8 3.582 8 8-3.582 8-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none" style="color: var(--color-accent);"/>
-        <path d="M16 8v12M8 16h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color: var(--color-accent);"/>
-        <circle cx="20" cy="12" r="2" fill="currentColor" style="color: var(--color-accent);"/>
-      </svg>
-      <span class="brand-text">Stream<span class="brand-accent">Crack</span></span>
-    </a>
-    <div class="nav-actions">
-      <a href="/stream-crack/" class="btn btn-outline btn-sm">Retour au site</a>
+  <a class="skip-link" href="#main">Aller au contenu</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="/stream-crack/"><img src="/stream-crack/assets/images/logo.svg" width="38" height="38" alt=""><span>Stream<span class="brand-accent">Crack</span></span></a>
+      <nav class="desktop-nav" aria-label="Navigation principale">
+        <a href="/stream-crack/#capabilities">Capacités</a>
+        <a href="/stream-crack/#install">Installation</a>
+        <a href="/stream-crack/#resources">Documentation</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="icon-button theme-toggle" type="button" aria-label="Activer le thème clair" aria-pressed="false" title="Changer le thème">
+          <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 15.1A8.7 8.7 0 0 1 8.9 3.8 8.8 8.8 0 1 0 20.2 15.1Z"/></svg>
+          <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+        </button>
+        <a class="button button-small button-quiet" href="/stream-crack/">Retour au site ↗</a>
+      </div>
     </div>
-  </nav>
-</header>
+  </header>
 
-<main role="main" class="changelog-page">
-  <section class="section" aria-labelledby="changelog-title">
-    <div class="container">
-      <header class="section-header">
-        <span class="hero-badge">HISTORIQUE DU PROJET</span>
-        <h1 id="changelog-title">Journal des versions</h1>
-        <p>Les changements importants de StreamCrack, version après version.</p>
-      </header>
+  <main id="main" class="changelog-page">
+    <section class="section section-shell">
+      <div class="changelog-hero">
+        <p class="section-kicker">ARCHIVES / STREAMCRACK</p>
+        <h1>Journal des<br><span>versions.</span></h1>
+        <p>Un historique des versions publiées et des changements documentés. Les liens de publication renvoient aux artefacts officiels.</p>
+        <div class="changelog-current"><span class="status-pulse"></span> VERSION DU DÉPÔT <strong>v1.3.0</strong><a href="https://github.com/sudomarc/stream-crack/releases/latest" target="_blank" rel="noopener noreferrer">Dernière release ↗</a></div>
+      </div>
 
-      <div class="changelog-list">
-        <article class="changelog-entry is-unreleased">
-          <header class="changelog-entry-header">
-            <div>
-              <span class="changelog-version">À venir</span>
-              <h2>Prochaine mise à jour</h2>
-            </div>
-            <span class="changelog-date">En préparation</span>
-          </header>
-          <ul>
-            <li>Affichage d'un résultat final explicite : mot de passe trouvé, recherche exhaustive sans résultat, recherche incomplète, absence de handshake ou interruption.</li>
-            <li>Distinction entre l'épuisement des candidats et l'atteinte du plafond de 10 millions de vérifications.</li>
-            <li>Ajout de cette page d'historique au site.</li>
-          </ul>
+      <div class="release-list">
+        <article class="release-entry release-latest">
+          <div class="release-marker"><span></span></div>
+          <div class="release-content">
+            <div class="release-meta"><span class="release-tag">VERSION COURANTE</span><time datetime="2026-12-01">01 DÉCEMBRE 2026</time></div>
+            <h2>v1.3.0 <span>— Release publiée</span></h2>
+            <p>La version 1.3.0 est publiée sur GitHub. Le dépôt source expose désormais des statuts finaux explicites pour les recherches : correspondance, épuisement, limite atteinte, absence de handshake exploitable ou interruption.</p>
+            <a href="https://github.com/sudomarc/stream-crack/releases/tag/v1.3.0" target="_blank" rel="noopener noreferrer">Voir la release v1.3.0 ↗</a>
+          </div>
         </article>
 
-        <article class="changelog-entry">
-          <header class="changelog-entry-header">
-            <div>
-              <span class="changelog-version">v1.2.0</span>
-              <h2>Syntaxe de masque lisible et publication unifiée</h2>
-            </div>
-            <time class="changelog-date" datetime="2026-12-01">1 décembre 2026</time>
-          </header>
-          <ul>
-            <li>Ajout des options <code>--charset</code>, <code>--length</code> et <code>--mask-file</code> pour définir les caractères autorisés et les longueurs.</li>
-            <li>Conservation de l'ancienne syntaxe <code>--mask</code> et ajout d'une aide dédiée aux masques.</li>
-            <li>Synchronisation automatique de la version affichée sur le site avec <code>Cargo.toml</code>.</li>
-            <li>Consolidation de la CI, des versions SemVer, des paquets Debian, du dépôt APT et de la publication du site.</li>
-          </ul>
+        <article class="release-entry">
+          <div class="release-marker"><span></span></div>
+          <div class="release-content">
+            <div class="release-meta"><span class="release-tag">PATCH</span><time datetime="2026-12-01">01 DÉCEMBRE 2026</time></div>
+            <h2>v1.2.2</h2>
+            <p>Publication de maintenance du paquet Debian amd64. Les détails de l’artefact et son empreinte sont disponibles sur la page de release.</p>
+            <a href="https://github.com/sudomarc/stream-crack/releases/tag/v1.2.2" target="_blank" rel="noopener noreferrer">Voir la release v1.2.2 ↗</a>
+          </div>
         </article>
 
-        <article class="changelog-entry">
-          <header class="changelog-entry-header">
-            <div>
-              <span class="changelog-version">v1.1.0</span>
-              <h2>Pipeline WPA2 renforcé</h2>
-            </div>
-            <time class="changelog-date" datetime="2026-12-01">1 décembre 2026</time>
-          </header>
-          <ul>
-            <li>Lecture complète des captures avant la vérification des candidats et traitement par lots bornés.</li>
-            <li>Limites renforcées sur l'extracteur, les handshakes conservés, les lignes de dictionnaire et l'utilisation mémoire.</li>
-            <li>Meilleure classification des messages EAPOL M1/M2 et réinitialisation des sources réutilisables entre handshakes.</li>
-            <li>Durcissement de la sérialisation des checkpoints ; la reprise complète d'un pipeline n'est pas encore prise en charge.</li>
-          </ul>
+        <article class="release-entry">
+          <div class="release-marker"><span></span></div>
+          <div class="release-content">
+            <div class="release-meta"><span class="release-tag">PATCH</span><time datetime="2026-12-01">01 DÉCEMBRE 2026</time></div>
+            <h2>v1.2.1</h2>
+            <p>Publication de maintenance du paquet Debian amd64. Les détails de l’artefact et son empreinte sont disponibles sur la page de release.</p>
+            <a href="https://github.com/sudomarc/stream-crack/releases/tag/v1.2.1" target="_blank" rel="noopener noreferrer">Voir la release v1.2.1 ↗</a>
+          </div>
         </article>
 
-        <article class="changelog-entry">
-          <header class="changelog-entry-header">
-            <div>
-              <span class="changelog-version">v1.0.3</span>
-              <h2>Première version stable</h2>
-            </div>
-            <time class="changelog-date" datetime="2026-11-28">28 novembre 2026</time>
-          </header>
-          <ul>
-            <li>Première version stable de l'audit WPA2 hors ligne avec dictionnaire et masques.</li>
-            <li>Interface terminale pilotée au clavier.</li>
-          </ul>
+        <article class="release-entry">
+          <div class="release-marker"><span></span></div>
+          <div class="release-content">
+            <div class="release-meta"><span class="release-tag">MINOR</span><time datetime="2026-12-01">01 DÉCEMBRE 2026</time></div>
+            <h2>v1.2.0 <span>— Masques lisibles & publication</span></h2>
+            <ul>
+              <li>Ajout de <code>--charset</code>, <code>--length</code> et <code>--mask-file</code>, en conservant les masques historiques.</li>
+              <li>Ajout d’une aide dédiée à la syntaxe de masque et documentation de la limite de candidats.</li>
+              <li>Synchronisation de la version affichée sur le site avec la version du paquet Cargo.</li>
+              <li>Consolidation de la CI, des tags SemVer, des paquets Debian, du dépôt APT et de GitHub Pages.</li>
+            </ul>
+            <a href="https://github.com/sudomarc/stream-crack/releases/tag/v1.2.0" target="_blank" rel="noopener noreferrer">Voir la release v1.2.0 ↗</a>
+          </div>
+        </article>
+
+        <article class="release-entry">
+          <div class="release-marker"><span></span></div>
+          <div class="release-content">
+            <div class="release-meta"><span class="release-tag">MINOR</span><time datetime="2026-12-01">01 DÉCEMBRE 2026</time></div>
+            <h2>v1.1.0 <span>— Pipeline WPA2 renforcé</span></h2>
+            <ul>
+              <li>Traitement de captures complètes avec lots de candidats bornés.</li>
+              <li>Limites renforcées pour l’extracteur, les handshakes retenus, les lignes de dictionnaire et la mémoire.</li>
+              <li>Classification M1/M2 à partir des indicateurs EAPOL-Key et réinitialisation des sources réutilisables entre handshakes.</li>
+              <li>Durcissement de la sérialisation des checkpoints ; la reprise complète du pipeline reste non implémentée.</li>
+            </ul>
+            <a href="https://github.com/sudomarc/stream-crack/releases/tag/v1.1.0" target="_blank" rel="noopener noreferrer">Voir la release v1.1.0 ↗</a>
+          </div>
+        </article>
+
+        <article class="release-entry">
+          <div class="release-marker"><span></span></div>
+          <div class="release-content">
+            <div class="release-meta"><span class="release-tag">STABLE</span><time datetime="2026-11-28">28 NOVEMBRE 2026</time></div>
+            <h2>v1.0.3 <span>— Première version stable</span></h2>
+            <p>Première version stable de l’audit WPA2 hors ligne par dictionnaire et masque, accompagnée d’une interface terminale pilotée au clavier.</p>
+            <a href="https://github.com/sudomarc/stream-crack/releases/tag/v1.0.3" target="_blank" rel="noopener noreferrer">Voir la release v1.0.3 ↗</a>
+          </div>
         </article>
       </div>
 
-      <div class="changelog-back">
-        <a href="/stream-crack/" class="btn btn-primary">Retour à l'accueil</a>
-        <a href="https://github.com/sudomarc/stream-crack/releases" class="btn btn-outline" target="_blank" rel="noopener noreferrer" style="margin-left: var(--space-3);">Voir les releases GitHub</a>
+      <div class="changelog-actions">
+        <a class="button button-primary" href="https://github.com/sudomarc/stream-crack/releases" target="_blank" rel="noopener noreferrer">Toutes les releases GitHub ↗</a>
+        <a class="button button-outline" href="/stream-crack/">Retour à l’accueil</a>
       </div>
-    </div>
-  </section>
-</main>
+    </section>
+  </main>
 
-<footer class="site-footer" role="contentinfo">
-  <div class="footer-content">
-    <div class="footer-bottom">
-      <p>StreamCrack — <a href="/stream-crack/">Accueil</a> · <a href="https://github.com/sudomarc/stream-crack" target="_blank" rel="noopener noreferrer">GitHub</a> · <a href="https://github.com/sudomarc/stream-crack/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md</a></p>
+  <footer class="site-footer">
+    <div class="footer-main">
+      <a class="brand footer-brand" href="/stream-crack/"><img src="/stream-crack/assets/images/logo.svg" width="34" height="34" alt=""><span>Stream<span class="brand-accent">Crack</span></span></a>
+      <p>Audit WPA2 local. Traitement hors ligne. Usage autorisé uniquement.</p>
+      <div class="footer-links"><a href="https://github.com/sudomarc/stream-crack" target="_blank" rel="noopener noreferrer">GitHub</a><a href="/stream-crack/">Accueil</a><a href="https://github.com/sudomarc/stream-crack/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Licence MIT</a></div>
     </div>
-  </div>
-</footer>
+    <div class="footer-bottom"><span>© <span data-current-year>2026</span> StreamCrack</span><span>HISTORIQUE DES VERSIONS</span><a href="#main">Retour en haut ↑</a></div>
+  </footer>
 </body>
 </html>
