@@ -6,7 +6,7 @@
 //! checked against remaining bytes and the configured limits before any
 //! allocation. A truncated file is an error, never a panic.
 
-use std::io::{Read, Seek};
+use std::io::{Read, Seek, SeekFrom};
 
 use super::reader::{ByteOrder, PacketRecord, read_bounded};
 use crate::config::Limits;
