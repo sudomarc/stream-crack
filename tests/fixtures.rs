@@ -128,8 +128,7 @@ fn pcap_with_order(network: u32, big_endian: bool, packets: &[(Vec<u8>, u32)]) -
     out
 }
 
-// PCAPNG block helpers. Block headers and the block total length trailer are
-// always little-endian per the PCAPNG specification.
+// PCAPNG block helpers. Byte order is selected independently for every section.
 
 fn pad_to4(body: &[u8]) -> Vec<u8> {
     let remainder = body.len() % 4;
@@ -141,55 +140,145 @@ fn pad_to4(body: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn block(block_type: u32, body: &[u8]) -> Vec<u8> {
+fn block_with_order(block_type: u32, body: &[u8], big_endian: bool) -> Vec<u8> {
     let body = pad_to4(body);
-    let total = (8 + body.len() + 4) as u32;
+    let total = u32::try_from(8 + body.len() + 4).expect("synthetic block fits u32");
     let mut out = Vec::with_capacity(total as usize);
-    out.extend_from_slice(&block_type.to_le_bytes());
-    out.extend_from_slice(&total.to_le_bytes());
+    if big_endian {
+        out.extend_from_slice(&block_type.to_be_bytes());
+        out.extend_from_slice(&total.to_be_bytes());
+    } else {
+        out.extend_from_slice(&block_type.to_le_bytes());
+        out.extend_from_slice(&total.to_le_bytes());
+    }
     out.extend_from_slice(&body);
-    out.extend_from_slice(&total.to_le_bytes());
+    if big_endian {
+        out.extend_from_slice(&total.to_be_bytes());
+    } else {
+        out.extend_from_slice(&total.to_le_bytes());
+    }
     out
 }
 
-/// PCAPNG Section Header Block (little-endian byte-order magic, version 1.0).
+/// Little-endian block helper retained for simple synthetic unknown blocks.
+pub fn block(block_type: u32, body: &[u8]) -> Vec<u8> {
+    block_with_order(block_type, body, false)
+}
+
+fn pcapng_shb_with_order(big_endian: bool) -> Vec<u8> {
+    let mut body = Vec::with_capacity(16);
+    if big_endian {
+        body.extend_from_slice(&0x1A2B3C4Du32.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&(-1i64).to_be_bytes());
+    } else {
+        body.extend_from_slice(&0x1A2B3C4Du32.to_le_bytes());
+        body.extend_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&(-1i64).to_le_bytes());
+    }
+    block_with_order(0x0A0D0D0A, &body, big_endian)
+}
+
+/// Standards-compliant little-endian Section Header Block.
 pub fn pcapng_shb() -> Vec<u8> {
-    let body = [
-        0x04, 0x03, 0x02, 0x01, // byte-order magic (little-endian: 0x01020304)
-        0x01, 0x00, // major version 1
-        0x00, 0x00, // minor version 0
-        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // section length: unknown
-    ];
-    block(0x0A0D0D0A, &body)
+    pcapng_shb_with_order(false)
 }
 
-/// PCAPNG Interface Description Block advertising `link_type`.
+/// Standards-compliant big-endian Section Header Block.
+pub fn pcapng_shb_be() -> Vec<u8> {
+    pcapng_shb_with_order(true)
+}
+
+fn pcapng_idb_with_order(link_type: u32, big_endian: bool) -> Vec<u8> {
+    let mut body = Vec::with_capacity(8);
+    let link_type = u16::try_from(link_type).expect("synthetic link type fits u16");
+    if big_endian {
+        body.extend_from_slice(&link_type.to_be_bytes());
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&65_535u32.to_be_bytes());
+    } else {
+        body.extend_from_slice(&link_type.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&65_535u32.to_le_bytes());
+    }
+    block_with_order(0x00000001, &body, big_endian)
+}
+
+/// PCAPNG Interface Description Block advertising link_type.
 pub fn pcapng_idb(link_type: u32) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(&(link_type as u16).to_le_bytes());
-    body.extend_from_slice(&0u16.to_le_bytes()); // reserved
-    body.extend_from_slice(&65_535u32.to_le_bytes()); // snaplen (not interpreted)
-    block(0x00000001, &body)
+    pcapng_idb_with_order(link_type, false)
 }
 
-/// PCAPNG Enhanced Packet Block for `interface_id` at tick timestamp `ts`.
-pub fn pcapng_epb(interface_id: u32, ts: u64, payload: &[u8], orig_len: u32) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(&interface_id.to_le_bytes());
-    body.extend_from_slice(&((ts >> 32) as u32).to_le_bytes());
-    body.extend_from_slice(&(ts as u32).to_le_bytes());
-    body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    body.extend_from_slice(&orig_len.to_le_bytes());
+/// Big-endian PCAPNG Interface Description Block.
+pub fn pcapng_idb_be(link_type: u32) -> Vec<u8> {
+    pcapng_idb_with_order(link_type, true)
+}
+
+fn pcapng_epb_with_order(
+    interface_id: u32,
+    ts: u64,
+    payload: &[u8],
+    orig_len: u32,
+    big_endian: bool,
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(20 + payload.len());
+    let ts_high = (ts >> 32) as u32;
+    let ts_low = ts as u32;
+    let caplen = u32::try_from(payload.len()).expect("synthetic packet fits u32");
+    if big_endian {
+        body.extend_from_slice(&interface_id.to_be_bytes());
+        body.extend_from_slice(&ts_high.to_be_bytes());
+        body.extend_from_slice(&ts_low.to_be_bytes());
+        body.extend_from_slice(&caplen.to_be_bytes());
+        body.extend_from_slice(&orig_len.to_be_bytes());
+    } else {
+        body.extend_from_slice(&interface_id.to_le_bytes());
+        body.extend_from_slice(&ts_high.to_le_bytes());
+        body.extend_from_slice(&ts_low.to_le_bytes());
+        body.extend_from_slice(&caplen.to_le_bytes());
+        body.extend_from_slice(&orig_len.to_le_bytes());
+    }
     body.extend_from_slice(payload);
-    block(0x00000006, &body)
+    block_with_order(0x00000006, &body, big_endian)
 }
 
-/// Build a PCAPNG byte vector: SHB, one IDB, then `packets`.
+/// PCAPNG Enhanced Packet Block using little-endian section fields.
+pub fn pcapng_epb(interface_id: u32, ts: u64, payload: &[u8], orig_len: u32) -> Vec<u8> {
+    pcapng_epb_with_order(interface_id, ts, payload, orig_len, false)
+}
+
+/// Big-endian PCAPNG Enhanced Packet Block.
+pub fn pcapng_epb_be(interface_id: u32, ts: u64, payload: &[u8], orig_len: u32) -> Vec<u8> {
+    pcapng_epb_with_order(interface_id, ts, payload, orig_len, true)
+}
+
+/// Build a little-endian PCAPNG file with one interface and zero or more packets.
 pub fn pcapng(interface_link_type: u32, packets: &[(Vec<u8>, u32)]) -> Vec<u8> {
-    let mut out = pcapng_shb();
-    out.extend_from_slice(&pcapng_idb(interface_link_type));
+    pcapng_with_order(interface_link_type, packets, false)
+}
+
+/// Build a big-endian PCAPNG file with one interface and zero or more packets.
+pub fn pcapng_be(interface_link_type: u32, packets: &[(Vec<u8>, u32)]) -> Vec<u8> {
+    pcapng_with_order(interface_link_type, packets, true)
+}
+
+fn pcapng_with_order(
+    interface_link_type: u32,
+    packets: &[(Vec<u8>, u32)],
+    big_endian: bool,
+) -> Vec<u8> {
+    let mut out = pcapng_shb_with_order(big_endian);
+    out.extend_from_slice(&pcapng_idb_with_order(interface_link_type, big_endian));
     for (index, (payload, orig_len)) in packets.iter().enumerate() {
-        out.extend_from_slice(&pcapng_epb(0, index as u64 * 1_000_000, payload, *orig_len));
+        out.extend_from_slice(&pcapng_epb_with_order(
+            0,
+            index as u64 * 1_000_000,
+            payload,
+            *orig_len,
+            big_endian,
+        ));
     }
     out
 }
