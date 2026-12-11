@@ -18,6 +18,44 @@ Its product objective is to help authorized users assess the security of their o
 
 Exact implementation choices and supported workflows are tracked in the technical specification and roadmap.
 
+## Usage
+
+Build from source with Cargo (a Debian package is also published with each
+[GitHub Release](https://github.com/sudomarc/stream-crack/releases)):
+
+    cargo build --release
+    ./target/release/streamcrack --help
+
+Inspect a capture file (PCAP/PCAPNG) and print a sanitized summary:
+
+    streamcrack capture.pcap
+
+Open the keyboard-driven terminal interface:
+
+    streamcrack --tui capture.pcap
+
+Export a sanitized JSON report:
+
+    streamcrack --output report.json capture.pcap
+
+Run an offline password audit against a capture you are authorized to assess,
+using exactly one candidate source:
+
+    # Dictionary
+    streamcrack --crack --wordlist words.txt capture.pcap
+
+    # Character set and length range
+    streamcrack --crack --charset '[a-z,0-9]' --length 8-12 capture.pcap
+
+    # Mask configuration file (see --help-mask)
+    streamcrack --crack --mask-file password.mask capture.pcap
+
+Search is capped at 10,000,000 tested candidates, progress is reported while
+running, and Ctrl+C stops between candidate verifications. Run
+`streamcrack --help` for all options and `streamcrack --help-mask` for the mask
+syntax guide. Only audit networks and captures you own or are authorized to
+assess; all processing is local and offline.
+
 ## Development checks
     cargo fmt --all -- --check
     cargo clippy --all-targets --all-features -- -D warnings
