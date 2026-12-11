@@ -3,6 +3,25 @@
 All notable changes to StreamCrack are documented here. The website changelog is published from the same release history.
 
 ## Unreleased
+
+## 1.4.0 — 2026-12-01
+- Rebuild the project website: new homepage, visual system, brand mark, and accessible interface interactions.
+- Redesign the version-history page and align the web app manifest with the new design.
+- Add a sitemap and robots directives for the public pages.
+- Validate the static website pages and assets in CI before publication.
+- Fix mobile navigation showing at desktop widths and add a clipboard fallback when permission is denied.
+
+## 1.3.0 — 2026-12-01
+- Fix the IEEE 802.11i SHA1 PRF implementation, verified against independent PTK and PMK known-answer vectors.
+- Parallelize bounded WPA2 candidate verification with automatic worker selection, capped by a memory budget and worker stack/handshake limits.
+- Remove allocations from WPA2 key/MIC verification and prepare the handshake crypto context once per search.
+- Add synthetic WPA2 verification benchmarks comparing sequential and automatic worker counts.
+
+## 1.2.2 — 2026-12-01
+- Report pipeline progress and cancellation per candidate, with a timed progress heartbeat.
+- Add graceful Ctrl+C handling so an audit stops cleanly between candidate verifications.
+
+## 1.2.1 — 2026-12-01
 - Print an explicit final result for successful, exhaustive, incomplete, aborted, and no-handshake runs.
 - Distinguish candidate-source exhaustion from the 10,000,000-candidate limit.
 - Add a dedicated changelog page to the project website.
