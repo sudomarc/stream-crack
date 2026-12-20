@@ -119,6 +119,7 @@ fn pipeline_scans_entire_capture_and_rewinds_sources_per_handshake() {
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
+        ssid_override: None,
     });
 
     let outcome = pipeline
@@ -160,6 +161,7 @@ fn pipeline_rejects_a_memory_budget_too_small_for_one_bounded_stage() {
         max_memory_bytes: 1024,
         max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
+        ssid_override: None,
     });
     let result = pipeline.run(&mut source, &mut reader, |_: Progress| true);
     assert!(
@@ -190,6 +192,7 @@ fn pipeline_streaming_memory_bounded() {
             max_concurrent_pairs: 10,
             max_candidates_per_pair: 2,
         },
+        ssid_override: None,
     };
     let pipeline = Pipeline::new(config);
 
@@ -235,6 +238,7 @@ fn pipeline_batching_respects_batch_size() {
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
+        ssid_override: None,
     };
     let pipeline = Pipeline::new(config);
 
@@ -294,6 +298,7 @@ fn pipeline_enforces_candidate_cap() {
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
+        ssid_override: None,
     };
     let pipeline = Pipeline::new(config);
 
@@ -335,6 +340,7 @@ fn pipeline_limit_counts_only_handshakes_with_verified_candidates() {
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
+        ssid_override: None,
     });
 
     let wordlist_path = env::temp_dir().join("pipeline-handshake-limit.txt");
@@ -380,6 +386,7 @@ fn pipeline_cancellation_via_progress() {
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
+        ssid_override: None,
     };
     let pipeline = Pipeline::new(config);
 
@@ -423,6 +430,7 @@ fn pipeline_parallel_cancellation_counts_in_flight_verifications() {
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
+        ssid_override: None,
     });
 
     let wordlist_path = env::temp_dir().join(format!(
@@ -471,6 +479,7 @@ fn pipeline_cancellation_before_first_candidate() {
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
+        ssid_override: None,
     });
 
     let outcome = pipeline
@@ -501,6 +510,7 @@ fn pipeline_progress_reporting() {
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
+        ssid_override: None,
     };
     let pipeline = Pipeline::new(config);
 
@@ -632,6 +642,7 @@ fn extractor_pair_limit_enforced_in_pipeline() {
             max_concurrent_pairs: 1, // Very small limit
             max_candidates_per_pair: 2,
         },
+        ssid_override: None,
     };
     let pipeline = Pipeline::new(config);
 
@@ -790,6 +801,7 @@ fn pipeline_pcapng_format() {
         max_memory_bytes: 256 * 1024 * 1024,
         max_packet_size: 64 * 1024,
         extractor_config: ExtractorConfig::default(),
+        ssid_override: None,
     };
     let pipeline = Pipeline::new(config);
 

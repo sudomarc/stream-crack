@@ -20,6 +20,7 @@ OPTIONS:
         --charset <SET>      Define allowed characters
         --length <RANGE>     Define password length (N or MIN-MAX)
         --mask-file <FILE>   Read charset and length from a config file
+        --ssid <NAME>        Network SSID, if the capture has no beacon/probe response
     -o, --output <FILE>      Export a sanitized JSON report
         --max-file-size <N>  Maximum capture size in bytes
         --max-memory <N>     Maximum memory budget in bytes
@@ -72,6 +73,7 @@ pub struct Cli {
     pub charset: Option<String>,
     pub length: Option<String>,
     pub mask_file: Option<PathBuf>,
+    pub ssid: Option<String>,
 }
 
 impl Cli {
@@ -92,6 +94,7 @@ impl Cli {
         let mut charset: Option<String> = None;
         let mut length: Option<String> = None;
         let mut mask_file: Option<PathBuf> = None;
+        let mut ssid: Option<String> = None;
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -139,6 +142,8 @@ impl Cli {
                     mask_file = Some(PathBuf::from(take_value(&mut args, "--mask-file")?))
                 }
                 s if s.starts_with("--mask-file=") => mask_file = Some(PathBuf::from(&s[12..])),
+                "--ssid" => ssid = Some(take_value(&mut args, "--ssid")?),
+                s if s.starts_with("--ssid=") => ssid = Some(s[7..].to_string()),
                 s if s.starts_with('-') => {
                     return Err(format!("unrecognized argument: {arg}"));
                 }
@@ -175,6 +180,14 @@ impl Cli {
         if !crack && source_count != 0 {
             return Err("candidate source options require --crack".to_string());
         }
+        if let Some(name) = &ssid {
+            if !crack {
+                return Err("--ssid requires --crack".to_string());
+            }
+            if name.is_empty() || name.len() > 32 {
+                return Err("--ssid must be 1-32 bytes".to_string());
+            }
+        }
 
         Ok(Self {
             input,
@@ -188,6 +201,7 @@ impl Cli {
             charset,
             length,
             mask_file,
+            ssid,
         })
     }
 
@@ -298,6 +312,28 @@ mod tests {
                 "?d".into(),
                 "--wordlist".into(),
                 "words.txt".into(),
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parsing_accepts_ssid_with_crack_only() {
+        let cli = Cli::parse_from(vec![
+            "capture.cap".into(),
+            "-c".into(),
+            "--wordlist".into(),
+            "words.txt".into(),
+            "--ssid".into(),
+            "TestNet".into(),
+        ])
+        .unwrap();
+        assert_eq!(cli.ssid.as_deref(), Some("TestNet"));
+        assert!(
+            Cli::parse_from(vec![
+                "capture.cap".into(),
+                "--ssid".into(),
+                "TestNet".into()
             ])
             .is_err()
         );

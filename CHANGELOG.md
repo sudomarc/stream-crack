@@ -3,6 +3,10 @@
 All notable changes to StreamCrack are documented here. The website changelog is published from the same release history.
 
 ## Unreleased
+- Fix `--crack` taking at least one second even for a handful of candidates: the progress monitor now wakes promptly when the run finishes.
+- Recover the SSID from probe responses and from announcements that appear after the handshake; hidden (empty) SSIDs no longer block later announcements.
+- Accept M2+M3 handshake pairs when M1 was missed, and pair messages by replay counter so an earlier attempt cannot shadow the real pair. M4 is no longer mistaken for M2.
+- Accept Ethernet-encapsulated EAPOL (link type 1) and add `--ssid <NAME>` for captures that never announce the SSID.
 
 ## 1.4.0 — 2026-12-01
 - Rebuild the project website: new homepage, visual system, brand mark, and accessible interface interactions.

@@ -44,6 +44,10 @@ using exactly one candidate source:
     # Dictionary
     streamcrack --crack --wordlist words.txt capture.pcap
 
+    # Capture with no beacon/probe response (or Ethernet encapsulation):
+    # supply the network name explicitly
+    streamcrack --crack --wordlist words.txt --ssid MyNetwork capture.cap
+
     # Character set and length range
     streamcrack --crack --charset '[a-z,0-9]' --length 8-12 capture.pcap
 
