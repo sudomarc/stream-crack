@@ -488,8 +488,10 @@ pub enum PipelineOutcome {
         tested: u64,
         handshakes_tested: usize,
     },
-    /// No usable WPA2 handshake was discovered in the capture.
-    NoHandshake,
+    /// No usable handshake was discovered in the capture. `reason` names
+    /// an identifiable cause (unsupported descriptor type/version) when
+    /// the capture contained pairwise EAPOL-Key frames we cannot verify.
+    NoHandshake { reason: Option<String> },
     /// Stopped early by progress callback.
     Aborted { tested: u64 },
 }
@@ -641,7 +643,12 @@ impl Pipeline {
         }
 
         if handshakes.is_empty() {
-            return Ok(PipelineOutcome::NoHandshake);
+            let reason = if extractor.unsupported_reasons().is_empty() {
+                None
+            } else {
+                Some(extractor.unsupported_reasons().join("; "))
+            };
+            return Ok(PipelineOutcome::NoHandshake { reason });
         }
 
         let mut tested = 0u64;
@@ -1143,7 +1150,7 @@ mod tests {
 
         let m2 = EapolFrame {
             descriptor_type: 2,
-            key_info: 0,
+            key_info: 0x010A, // pairwise M2, descriptor version 2
             key_length: 0,
             replay_counter: [0; 8],
             key_nonce: s_nonce,
@@ -1346,7 +1353,7 @@ mod tests {
         let pipeline = Pipeline::new(PipelineConfig::default());
         let outcome = pipeline.run(&mut source, &mut reader, |_| true).unwrap();
 
-        assert!(matches!(outcome, PipelineOutcome::NoHandshake));
+        assert!(matches!(outcome, PipelineOutcome::NoHandshake { .. }));
     }
 
     #[test]

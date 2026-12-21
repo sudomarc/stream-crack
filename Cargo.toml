@@ -19,11 +19,15 @@ crossterm = "0.29"
 ratatui = "0.29"
 
 # WPA2 password recovery (authorized offline audit only).
+# md-5: key descriptor version 1 MIC (HMAC-MD5, WPA/TKIP).
+# aes + cmac: key descriptor version 3 MIC (AES-128-CMAC, PSK-SHA256).
+# sha2: version 3 PTK derivation (KDF-SHA256) and checkpointing.
 pbkdf2 = "0.11"
 hmac = "0.12"
 sha1 = "0.10"
-
-# Checkpointing
+md-5 = "0.10"
+aes = "0.8"
+cmac = "0.7"
 sha2 = "0.10"
 hex = "0.4"
 

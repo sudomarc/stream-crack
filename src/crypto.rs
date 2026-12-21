@@ -1,21 +1,38 @@
-//! WPA2 cryptography primitives.
+//! WPA/WPA2 cryptography primitives.
 //!
-//! IEEE 802.11-2012 / 802.1X-2001 constructions, offline use only:
-//!   PMK  = PBKDF2-HMAC-SHA1(password, SSID, 4096, 32)
-//!   PTK  = PRF-512(PMK, "Pairwise key expansion", sorted(AA,SPA)+sorted(ANonce,SNonce), 64)
-//!   KCK  = PTK[0..16]
-//!   MIC  = first 16 bytes of HMAC-SHA1(KCK, EAPOL frame with Key MIC zeroed)
+//! IEEE 802.11 constructions, offline use only. The Key Information key
+//! descriptor version (bits 0..2) selects both the PTK derivation and the
+//! MIC algorithm, for the PSK cases this tool supports:
+//!   PMK  = PBKDF2-HMAC-SHA1(password, SSID, 4096, 32)        (all versions)
+//!   v1 (WPA/TKIP):  PTK = SHA1-PRF,  MIC = HMAC-MD5(KCK, frame)
+//!   v2 (WPA2/CCMP): PTK = SHA1-PRF,  MIC = HMAC-SHA1-128(KCK, frame)
+//!   v3 (PSK-SHA256): PTK = KDF-SHA256-384, MIC = AES-128-CMAC(KCK, frame)
+//!   KCK  = PTK[0..16] in every case; the MIC is computed over the EAPOL
+//!   frame with its Key MIC field zeroed.
 //!
-//! Sorting addresses and nonces before the PRF makes verification identical
-//! whichever side of the handshake is the authenticator or supplicant.
+//! Version 0 (AKM-defined, e.g. SHA384 AKMs) and other versions are not
+//! supported; callers must report them instead of silently failing.
+//! Fast-transition (802.11r) handshakes also use version 3 but derive the
+//! PTK through the PMK-R0/R1 hierarchy, which is out of scope here.
+//!
+//! Sorting addresses and nonces before the PRF/KDF makes verification
+//! identical whichever side of the handshake is the authenticator or
+//! supplicant.
 
+use aes::Aes128;
+use cmac::Cmac;
 use hmac::{Hmac, Mac};
+use md5::Md5;
 use pbkdf2::pbkdf2;
 use sha1::Sha1;
+use sha2::Sha256;
 
 use crate::domain::wpa2::{CrackResult, Handshake, MacAddr, Nonce, PskCandidate};
 
 type HmacSha1 = Hmac<Sha1>;
+type HmacMd5 = Hmac<Md5>;
+type HmacSha256 = Hmac<Sha256>;
+type Aes128Cmac = Cmac<Aes128>;
 
 const PBKDF2_ITERATIONS: u32 = 4096;
 const PMK_LEN: usize = 32;
@@ -100,6 +117,47 @@ pub fn kck_for_ptk(ptk: &[u8; PTK_LEN]) -> [u8; KCK_LEN] {
     kck
 }
 
+/// IEEE 802.11 KDF with HMAC-SHA256 (802.11-2020, 12.7.1.6.2), used for
+/// key descriptor version 3 (PSK-SHA256): each block is
+/// HMAC-SHA256(K, counter_LE16(i) || label || context || length_LE16),
+/// with the counter starting at 1 and `length` the total output in bits.
+/// This is a different construction from the SHA1 PRF above: no 0x00
+/// separator after the label, and a 16-bit little-endian counter.
+fn sha256_kdf(key: &[u8], label: &[u8], context: &[u8], out_len_bits: u16) -> Vec<u8> {
+    let out_len = usize::from(out_len_bits.div_ceil(8));
+    let mut out = Vec::with_capacity(out_len);
+    let mut counter = 1u16;
+    while out.len() < out_len {
+        let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
+        mac.update(&counter.to_le_bytes());
+        mac.update(label);
+        mac.update(context);
+        mac.update(&out_len_bits.to_le_bytes());
+        out.extend_from_slice(&mac.finalize().into_bytes());
+        counter += 1;
+    }
+    out.truncate(out_len);
+    out
+}
+
+/// PTK for key descriptor version 3: KDF-SHA256-384 (KCK 16 || KEK 16 ||
+/// TK 16 for CCMP). Only the KCK is needed for MIC verification, but the
+/// full 384-bit length is part of the KDF input, so it cannot be shortened.
+pub fn compute_ptk_sha256(
+    pmk: &[u8; PMK_LEN],
+    aa: &MacAddr,
+    spa: &MacAddr,
+    a_nonce: &Nonce,
+    s_nonce: &Nonce,
+) -> [u8; 48] {
+    let mut context = sorted_concat(&aa.as_bytes(), &spa.as_bytes());
+    context.extend_from_slice(&sorted_concat(&a_nonce.as_bytes(), &s_nonce.as_bytes()));
+    let out = sha256_kdf(pmk, PRF_LABEL, &context, 384);
+    let mut ptk = [0u8; 48];
+    ptk.copy_from_slice(out.as_slice());
+    ptk
+}
+
 /// MIC over an EAPOL-Key frame whose Key MIC field has been zeroed.
 ///
 /// `frame` covers the whole captured EAPOL packet; only `frame_len` bytes are
@@ -113,6 +171,35 @@ pub fn compute_mic(kck: &[u8; KCK_LEN], frame: &[u8], frame_len: usize) -> [u8; 
     let mut mic = [0u8; MIC_LEN];
     mic.copy_from_slice(&digest[..MIC_LEN]);
     mic
+}
+
+/// MIC for a key descriptor version: 1 = HMAC-MD5 (WPA/TKIP),
+/// 2 = HMAC-SHA1-128 (WPA2/CCMP), 3 = AES-128-CMAC (PSK-SHA256).
+/// Returns `None` for unsupported versions (0 is AKM-defined) so callers
+/// can say so explicitly instead of reporting a misleading NOT FOUND.
+pub fn compute_mic_for_version(
+    version: u16,
+    kck: &[u8; KCK_LEN],
+    frame: &[u8],
+    frame_len: usize,
+) -> Option<[u8; MIC_LEN]> {
+    let len = frame_len.min(frame.len());
+    let frame = &frame[..len];
+    match version {
+        1 => {
+            let mut mac = HmacMd5::new_from_slice(kck).expect("HMAC accepts any key length");
+            mac.update(frame);
+            Some(mac.finalize().into_bytes().into())
+        }
+        2 => Some(compute_mic(kck, frame, frame.len())),
+        3 => {
+            let mut mac = <Aes128Cmac as Mac>::new_from_slice(kck)
+                .expect("AES-128-CMAC accepts a 16-byte KCK");
+            mac.update(frame);
+            Some(mac.finalize().into_bytes().into())
+        }
+        _ => None,
+    }
 }
 
 /// Test one candidate password against a captured 4-way handshake.
@@ -130,21 +217,47 @@ pub(crate) fn verify_handshake_password(handshake: &Handshake, password: &[u8]) 
         return false;
     }
 
+    let version = handshake.m2.key_info & 0x0007;
     let pmk = pmk_from_psk(password, &handshake.ssid);
-    let ptk = compute_ptk(
-        &pmk,
-        &handshake.ap_mac,
-        &handshake.sta_mac,
-        &handshake.a_nonce,
-        &handshake.s_nonce,
-    );
-    let kck = kck_for_ptk(&ptk);
+    // Version 3 derives the PTK with KDF-SHA256; versions 1 and 2 use the
+    // SHA1 PRF (its output prefix, hence the KCK, is the same for the
+    // 384-bit CCMP and 512-bit TKIP lengths). Unsupported versions never
+    // match here; extraction reports them explicitly before cracking.
+    let kck = match version {
+        1 | 2 => kck_for_ptk(&compute_ptk(
+            &pmk,
+            &handshake.ap_mac,
+            &handshake.sta_mac,
+            &handshake.a_nonce,
+            &handshake.s_nonce,
+        )),
+        3 => {
+            let ptk = compute_ptk_sha256(
+                &pmk,
+                &handshake.ap_mac,
+                &handshake.sta_mac,
+                &handshake.a_nonce,
+                &handshake.s_nonce,
+            );
+            let mut kck = [0u8; KCK_LEN];
+            kck.copy_from_slice(&ptk[..KCK_LEN]);
+            kck
+        }
+        _ => return false,
+    };
 
     let mut raw = handshake.m2.raw.clone();
     raw[mic_offset..mic_end].fill(0);
 
-    let mic = compute_mic(&kck, &raw, raw.len());
-    mic == handshake.m2.key_mic
+    let Some(mic) = compute_mic_for_version(version, &kck, &raw, raw.len()) else {
+        return false;
+    };
+    // Constant-time comparison: the MIC is a MAC, do not leak how many
+    // leading bytes matched through timing.
+    mic.iter()
+        .zip(handshake.m2.key_mic.iter())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
 }
 
 /// Test one candidate password against a captured 4-way handshake.
@@ -184,7 +297,7 @@ mod tests {
 
         let m2 = EapolFrame {
             descriptor_type: 2,
-            key_info: 0,
+            key_info: 0x010A, // pairwise M2, descriptor version 2
             key_length: 0,
             replay_counter: [0; 8],
             key_nonce: s_nonce,
@@ -269,6 +382,83 @@ mod tests {
                 0x0d, 0x35, 0x8c, 0xee, 0x47, 0x3c, 0x30, 0x3d, 0x2c, 0xe4, 0x17, 0x4a, 0xce, 0x47,
                 0xb4, 0x2d, 0xf5, 0xa3, 0x7d, 0x35, 0x20, 0x04, 0xcf, 0x18, 0x23, 0x3b, 0x3b, 0x06,
                 0x0e, 0xb9, 0xbc, 0x07, 0x52, 0x07, 0x3e, 0x67,
+            ]
+        );
+    }
+
+    #[test]
+    fn mic_v1_matches_rfc2202_hmac_md5_vector() {
+        // RFC 2202 test case 1: key 0x0b*16, data "Hi There".
+        assert_eq!(
+            compute_mic_for_version(1, &[0x0b; 16], b"Hi There", 8),
+            Some([
+                0x92, 0x94, 0x72, 0x7a, 0x36, 0x38, 0xbb, 0x1c, 0x13, 0xf4, 0x8e, 0xf8, 0x15, 0x8b,
+                0xfc, 0x9d,
+            ])
+        );
+    }
+
+    #[test]
+    fn mic_v3_matches_rfc4493_aes_cmac_vectors() {
+        // RFC 4493 examples with key 2b7e1516...f3c.
+        let key: [u8; 16] = [
+            0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf,
+            0x4f, 0x3c,
+        ];
+        assert_eq!(
+            compute_mic_for_version(3, &key, b"", 0),
+            Some([
+                0xbb, 0x1d, 0x69, 0x29, 0xe9, 0x59, 0x37, 0x28, 0x7f, 0xa3, 0x7d, 0x12, 0x9b, 0x75,
+                0x67, 0x46,
+            ])
+        );
+        let msg16: [u8; 16] = [
+            0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93,
+            0x17, 0x2a,
+        ];
+        assert_eq!(
+            compute_mic_for_version(3, &key, &msg16, msg16.len()),
+            Some([
+                0x07, 0x0a, 0x16, 0xb4, 0x6b, 0x4d, 0x41, 0x44, 0xf7, 0x9b, 0xdd, 0x9d, 0xd0, 0x4a,
+                0x28, 0x7c,
+            ])
+        );
+    }
+
+    #[test]
+    fn mic_unsupported_versions_return_none() {
+        for version in [0u16, 4, 5, 6, 7] {
+            assert_eq!(compute_mic_for_version(version, &[0u8; 16], b"x", 1), None);
+        }
+    }
+
+    #[test]
+    fn ptk_sha256_kdf_matches_independent_vector() {
+        // Independently generated with Python hashlib/hmac (KDF-SHA256-384,
+        // counter_LE16 || label || context || 384_LE16) for SSID "TestNet",
+        // PSK "12345678", AP 02:..:01, STA 02:..:02, ANonce 0x11*32,
+        // SNonce 0x22*32. The matching SHA1-PRF KCK for the same inputs is
+        // 360dacbc54ea650342afb96b7b0a0a07, so the two derivations are
+        // pinned apart.
+        let pmk = pmk_from_psk(b"12345678", b"TestNet");
+        let ap = MacAddr::from_bytes([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        let sta = MacAddr::from_bytes([0x02, 0x00, 0x00, 0x00, 0x00, 0x02]);
+        let a_nonce = Nonce::from_bytes([0x11u8; 32]);
+        let s_nonce = Nonce::from_bytes([0x22u8; 32]);
+        assert_eq!(
+            compute_ptk_sha256(&pmk, &ap, &sta, &a_nonce, &s_nonce),
+            [
+                0x08, 0x3e, 0x3c, 0x5f, 0xfd, 0xfb, 0xeb, 0xce, 0xdd, 0xe4, 0xd6, 0xa4, 0x82, 0x7c,
+                0x5c, 0xe9, 0x69, 0xfa, 0xa6, 0xbb, 0x26, 0x0d, 0xde, 0x75, 0xc7, 0x48, 0xf9, 0xd4,
+                0x86, 0xbc, 0xc9, 0xf0, 0xfc, 0x08, 0x24, 0x2c, 0xaa, 0xad, 0x31, 0x02, 0x8f, 0x7c,
+                0x5d, 0xbc, 0x1e, 0xf0, 0xca, 0x35,
+            ]
+        );
+        assert_eq!(
+            kck_for_ptk(&compute_ptk(&pmk, &ap, &sta, &a_nonce, &s_nonce)),
+            [
+                0x36, 0x0d, 0xac, 0xbc, 0x54, 0xea, 0x65, 0x03, 0x42, 0xaf, 0xb9, 0x6b, 0x7b, 0x0a,
+                0x0a, 0x07,
             ]
         );
     }

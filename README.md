@@ -60,6 +60,14 @@ running, and Ctrl+C stops between candidate verifications. Run
 syntax guide. Only audit networks and captures you own or are authorized to
 assess; all processing is local and offline.
 
+Supported 4-way handshakes, by EAPOL-Key descriptor version: version 1
+(WPA/TKIP, HMAC-MD5 MIC, descriptor type 254 or 2), version 2 (WPA2/CCMP,
+HMAC-SHA1 MIC), and version 3 (PSK-SHA256, AES-128-CMAC MIC with KDF-SHA256
+PTK derivation). Other descriptor versions (for example version 0,
+AKM-defined SHA384 suites) and fast-transition (802.11r) PTK derivation are
+not supported; when a capture contains only unsupported handshakes, the tool
+names the unsupported descriptor instead of reporting NOT FOUND.
+
 ## Development checks
     cargo fmt --all -- --check
     cargo clippy --all-targets --all-features -- -D warnings

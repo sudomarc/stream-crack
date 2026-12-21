@@ -71,8 +71,13 @@ pub fn run(cli: Cli) -> ExitCode {
                     );
                     ExitCode::FAILURE
                 }
-                PipelineOutcome::NoHandshake => {
-                    println!("RESULT: NO USABLE HANDSHAKE — no candidates were tested");
+                PipelineOutcome::NoHandshake { reason } => {
+                    match reason {
+                        Some(reason) => println!(
+                            "RESULT: NO USABLE HANDSHAKE — {reason}; no candidates were tested"
+                        ),
+                        None => println!("RESULT: NO USABLE HANDSHAKE — no candidates were tested"),
+                    }
                     ExitCode::FAILURE
                 }
                 PipelineOutcome::Aborted { tested } => {
