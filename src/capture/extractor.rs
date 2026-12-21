@@ -6,7 +6,7 @@
 //! stored candidates per pair.
 
 use crate::capture::{EapolCandidate, PacketRecord};
-use crate::domain::wpa2::{EapolFrame, Handshake, MacAddr, Nonce};
+use crate::domain::wpa2::Handshake;
 use std::collections::{HashMap, VecDeque};
 
 /// Configuration limits for the streaming extractor.
@@ -121,6 +121,26 @@ impl StreamingExtractor {
         Ok(out)
     }
 
+    /// Fill in SSIDs learned after a handshake was already emitted.
+    ///
+    /// A handshake is emitted as soon as its EAPOL pair completes, which can
+    /// be before the first beacon/probe response announcing the SSID (for
+    /// example in a trimmed capture). Without the real SSID the PMK salt is
+    /// wrong and no candidate can ever match, so callers that read the whole
+    /// capture before cracking must run this pass first.
+    pub fn fill_missing_ssids(&self, handshakes: &mut [Handshake]) {
+        for handshake in handshakes.iter_mut() {
+            if handshake.ssid.is_empty()
+                && let Some(ssid) = self
+                    .ssids
+                    .get(&handshake.ap_mac.as_bytes())
+                    .or_else(|| self.ssids.get(&handshake.sta_mac.as_bytes()))
+            {
+                handshake.ssid = ssid.clone();
+            }
+        }
+    }
+
     /// Current number of buffered MAC pairs (for flow control).
     pub fn buffered(&self) -> usize {
         self.pairs.len()
@@ -175,48 +195,15 @@ impl StreamingExtractor {
             _ => return Ok(None),
         };
 
-        let (Some(m1), Some(m2)) = (
-            state
-                .candidates
-                .iter()
-                .find(|candidate| candidate.is_message1()),
-            state
-                .candidates
-                .iter()
-                .find(|candidate| candidate.is_message2()),
-        ) else {
-            return Ok(None);
-        };
-        let (Some(nonce_a), Some(mic_b), Some(nonce_b)) = (m1.key_nonce, m2.key_mic, m2.key_nonce)
-        else {
-            return Ok(None);
-        };
-
         let ssid = self
             .ssids
             .get(&pair.0)
             .cloned()
             .or_else(|| self.ssids.get(&pair.1).cloned())
             .unwrap_or_default();
-
-        let m2 = EapolFrame {
-            descriptor_type: 2,
-            key_info: m2.key_info,
-            key_length: 0,
-            replay_counter: [0; 8],
-            key_nonce: Nonce::from_bytes(nonce_b),
-            key_mic: mic_b,
-            mic_offset_within_raw: m2.mic_offset,
-            raw: m2.eapol.clone(),
-        };
-
-        let handshake = Handshake {
-            ssid,
-            ap_mac: MacAddr::from_bytes(pair.0),
-            sta_mac: MacAddr::from_bytes(pair.1),
-            a_nonce: Nonce::from_bytes(nonce_a),
-            s_nonce: Nonce::from_bytes(nonce_b),
-            m2,
+        let candidates: Vec<_> = state.candidates.iter().cloned().collect();
+        let Some(handshake) = crate::capture::assemble_handshake(pair, &candidates, ssid) else {
+            return Ok(None);
         };
 
         self.emitted_count += 1;

@@ -447,6 +447,11 @@ pub struct PipelineConfig {
     pub max_packet_size: usize,
     /// Extractor configuration for handshake discovery.
     pub extractor_config: ExtractorConfig,
+    /// Explicit SSID supplied by the user (`--ssid`). When set it replaces
+    /// the SSID of every extracted handshake: a capture without any beacon
+    /// or probe response carries no SSID, and verification against an empty
+    /// salt can never succeed.
+    pub ssid_override: Option<Vec<u8>>,
 }
 
 impl Default for PipelineConfig {
@@ -459,6 +464,7 @@ impl Default for PipelineConfig {
             max_memory_bytes: 256 * 1024 * 1024,
             max_packet_size: 64 * 1024,
             extractor_config: ExtractorConfig::default(),
+            ssid_override: None,
         }
     }
 }
@@ -622,6 +628,16 @@ impl Pipeline {
                 });
             }
             handshakes.push(handshake);
+        }
+
+        // The SSID may only be announced after the handshake completed, and
+        // the user may have supplied it explicitly for captures that never
+        // announce it at all.
+        extractor.fill_missing_ssids(&mut handshakes);
+        if let Some(ssid) = &self.config.ssid_override {
+            for handshake in handshakes.iter_mut() {
+                handshake.ssid = ssid.clone();
+            }
         }
 
         if handshakes.is_empty() {

@@ -36,6 +36,7 @@ pub fn run(cli: Cli) -> ExitCode {
     let charset = cli.charset.clone();
     let length = cli.length.clone();
     let mask_file = cli.mask_file.clone();
+    let ssid = cli.ssid.clone();
     let config = cli.into_config();
     if let Err(err) = config.validate() {
         eprintln!("configuration error: {err}");
@@ -43,7 +44,7 @@ pub fn run(cli: Cli) -> ExitCode {
     }
 
     if want_crack {
-        return match run_crack(&config, wordlist, mask, charset, length, mask_file) {
+        return match run_crack(&config, wordlist, mask, charset, length, mask_file, ssid) {
             Ok(outcome) => match outcome {
                 PipelineOutcome::Found {
                     password, tested, ..
@@ -227,6 +228,7 @@ fn run_crack(
     charset: Option<String>,
     length: Option<String>,
     mask_file: Option<std::path::PathBuf>,
+    ssid: Option<String>,
 ) -> Result<PipelineOutcome> {
     let metadata = std::fs::metadata(&config.input)?;
     if metadata.len() > config.limits.max_file_size {
@@ -277,6 +279,7 @@ fn run_crack(
             }
         })?,
         extractor_config: Default::default(),
+        ssid_override: ssid.map(String::into_bytes),
     });
 
     // signal-hook changes an atomic flag in the signal handler. The pipeline
@@ -305,7 +308,17 @@ fn run_crack(
             let mut previous_tick = Instant::now();
 
             loop {
-                thread::sleep(Duration::from_secs(1));
+                // Wake in short slices so joining this thread after the
+                // pipeline finishes does not add up to a full second to
+                // every run, however few candidates were tested. Progress
+                // is still printed at most once per second.
+                let tick_deadline = Instant::now() + Duration::from_secs(1);
+                while Instant::now() < tick_deadline {
+                    if monitor_stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
                 if monitor_stop.load(Ordering::Relaxed) {
                     break;
                 }
