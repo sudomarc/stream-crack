@@ -1,21 +1,21 @@
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Tue, 01 Dec 2026 04:21:38 +0000
-Valid-Until: Tue, 08 Dec 2026 04:21:38 +0000
+Date: Mon, 21 Dec 2026 08:17:50 +0000
+Valid-Until: Mon, 28 Dec 2026 08:17:50 +0000
 Description: StreamCrack signed APT repository
 Label: StreamCrack
 Origin: StreamCrack
 Suite: stable
 MD5Sum:
- 6fbe1eb9fe3fa18705a7df02087d5725              782 main/binary-amd64/Packages
- 59cb29de4f0dce7f2ef3fad6096d8851              546 main/binary-amd64/Packages.gz
+ cbcb16954dd7cfc02806a1d8bcef6d34              782 main/binary-amd64/Packages
+ 25fe81f339f920436a5c10e76b1e6b7b              547 main/binary-amd64/Packages.gz
 SHA1:
- 56361d95198079382b91177123dd4e70f8b3c118              782 main/binary-amd64/Packages
- 43b65c16e70faf6e4a0231c8169fc09f1bfe16c1              546 main/binary-amd64/Packages.gz
+ 610b55299eb0422806640988a7ed1a93afe86bd0              782 main/binary-amd64/Packages
+ 74e0a51496521f73f562d718d86440b099213b20              547 main/binary-amd64/Packages.gz
 SHA256:
- 9a3a4faa226624e88bbc9966207368176f7505dc8acadba1d84eb371a3c130e3              782 main/binary-amd64/Packages
- a9a7d62e7fea3e2c2ed7e9a9922458a9f75f2fe0aad0a4264a2c448c4af9e55e              546 main/binary-amd64/Packages.gz
+ 422f0ead169433809bc8b0fd4d6c668b3adeb16e82c637c5f7cc549463f766e0              782 main/binary-amd64/Packages
+ f5414085259da038bde05d7fc79677c0d9067393a30ca054e1863d568d1b95df              547 main/binary-amd64/Packages.gz
 SHA512:
- 38efa801f20c9c59f626f89ef09fc63725583302be6d16b9790992bc2b6037be26e1a161470a9f55df07aebd881a8916e6339b6e172e1fb329668c55d51176fa              782 main/binary-amd64/Packages
- 627324bf7cea494359aaf39d7ec670e23babec2637812602559ff720a69396224bfc84a35e948e06a61c1378957cd34a7b6507cd1371a7368630a50b174ec8fd              546 main/binary-amd64/Packages.gz
+ 09c901e57a9c7b9d87faf46aa5f5cd644afe2dc88aea0dc98823c8ebb85b48a2674ea3471130ea515c45b21f91a97fba66fba9268afb8d5f7bbfb40a5836aff0              782 main/binary-amd64/Packages
+ 2083fe99d7ff9ea074527ab154d7bedba751a8ac793d42b79ea2c172b38193fc499cc896d568ea591320883f22a4d908cda088f11dbb654f9a43b4a940cc26e3              547 main/binary-amd64/Packages.gz
