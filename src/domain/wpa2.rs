@@ -56,7 +56,9 @@ impl Nonce {
 /// One captured EAPOL-Key message (M1..M4 of the WPA2 4-way handshake).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EapolFrame {
-    /// 802.1X key descriptor version: 1 = WPA1 (TKIP), 2 = WPA2/RSN (AES-CCMP).
+    /// EAPOL-Key descriptor type byte: 2 = RSN, 254 = WPA. The MIC/PTK
+    /// algorithms come from the key descriptor version in `key_info`
+    /// bits 0..2 (1 = HMAC-MD5/TKIP, 2 = HMAC-SHA1/CCMP, 3 = AES-CMAC).
     pub descriptor_type: u8,
     /// Key information field (key type, key MIC, secure, error, request…).
     pub key_info: u16,

@@ -199,12 +199,21 @@ fn run_synthetic(
     capture: Vec<u8>,
     extra_args: &[&str],
 ) -> (bool, String, std::time::Duration) {
+    run_synthetic_words(name, capture, extra_args, "aaaaaaaa\n12345678\nzzzzzzzz\n")
+}
+
+fn run_synthetic_words(
+    name: &str,
+    capture: Vec<u8>,
+    extra_args: &[&str],
+    words: &str,
+) -> (bool, String, std::time::Duration) {
     let dir = std::env::temp_dir().join(format!("streamcrack-reg-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let cap_path = dir.join("capture.cap");
     let wl_path = dir.join("words.txt");
     std::fs::write(&cap_path, capture).expect("capture written");
-    std::fs::write(&wl_path, "aaaaaaaa\n12345678\nzzzzzzzz\n").expect("wordlist written");
+    std::fs::write(&wl_path, words).expect("wordlist written");
     let mut args = vec!["--crack", "--wordlist", wl_path.to_str().unwrap()];
     args.extend_from_slice(extra_args);
     args.push(cap_path.to_str().unwrap());
@@ -307,4 +316,136 @@ fn crack_finds_12345678_in_realistic_synthetic_captures() {
             "case {name}: took {elapsed:?}, expected < 900ms"
         );
     }
+}
+
+// --- Regression tests: key descriptor versions 1 (TKIP) and 3 (AES-CMAC) ---
+//
+// These captures previously reported NO USABLE HANDSHAKE even with the
+// right password in the wordlist: version 1 frames were dropped (WPA
+// descriptor type 254 rejected, version bits required to be 2) and
+// version 3 needs both AES-128-CMAC and the KDF-SHA256 PTK derivation.
+// The library MIC/KDF outputs used to build these fixtures are pinned by
+// independent known-answer vectors in src/crypto.rs (RFC 2202 HMAC-MD5,
+// RFC 4493 AES-CMAC, Python-generated KDF-SHA256 PTK).
+
+use streamcrack::crypto::{compute_mic_for_version, compute_ptk_sha256};
+
+fn eapol_versioned(
+    descriptor_type: u8,
+    version: u16,
+    key_info_base: u16,
+    nonce: [u8; 32],
+    replay: u64,
+    with_mic: bool,
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.push(descriptor_type);
+    body.extend_from_slice(&(key_info_base | version).to_be_bytes());
+    body.extend_from_slice(&16u16.to_be_bytes());
+    body.extend_from_slice(&replay.to_be_bytes());
+    body.extend_from_slice(&nonce);
+    body.extend_from_slice(&[0u8; 16]);
+    body.extend_from_slice(&[0u8; 8]);
+    body.extend_from_slice(&[0u8; 8]);
+    body.extend_from_slice(&[0u8; 16]); // MIC placeholder
+    body.extend_from_slice(&0u16.to_be_bytes());
+    let mut frame = vec![2u8, 3u8];
+    frame.extend_from_slice(&(body.len() as u16).to_be_bytes());
+    frame.extend_from_slice(&body);
+    if with_mic {
+        let pmk = pmk_from_psk(TEST_PSK, TEST_SSID);
+        let kck = if version == 3 {
+            let ptk = compute_ptk_sha256(
+                &pmk,
+                &MacAddr::from_bytes(AP),
+                &MacAddr::from_bytes(STA),
+                &Nonce::from_bytes(ANONCE),
+                &Nonce::from_bytes(SNONCE),
+            );
+            let mut kck = [0u8; 16];
+            kck.copy_from_slice(&ptk[..16]);
+            kck
+        } else {
+            kck_for_ptk(&compute_ptk(
+                &pmk,
+                &MacAddr::from_bytes(AP),
+                &MacAddr::from_bytes(STA),
+                &Nonce::from_bytes(ANONCE),
+                &Nonce::from_bytes(SNONCE),
+            ))
+        };
+        // Unsupported versions keep a zero MIC: extraction must reject
+        // them by name before any verification is attempted.
+        if let Some(mic) = compute_mic_for_version(version, &kck, &frame, frame.len()) {
+            frame[81..97].copy_from_slice(&mic);
+        }
+    }
+    frame
+}
+
+fn versioned_capture(descriptor_type: u8, version: u16) -> Vec<u8> {
+    let beacon = mgmt_frame(8, TEST_SSID);
+    let m1 = data_frame(
+        &eapol_versioned(descriptor_type, version, 0x0088, ANONCE, 1, false),
+        true,
+    );
+    let m2 = data_frame(
+        &eapol_versioned(descriptor_type, version, 0x0108, SNONCE, 1, true),
+        false,
+    );
+    pcap(&[beacon, m1, m2], 105)
+}
+
+#[test]
+fn crack_finds_12345678_in_descriptor_v1_and_v3_captures() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("v1-wpa-tkip", versioned_capture(254, 1)),
+        ("v1-rsn-tkip", versioned_capture(2, 1)),
+        ("v3-rsn-cmac", versioned_capture(2, 3)),
+    ];
+    for (name, capture) in cases {
+        let (success, stdout, elapsed) = run_synthetic(name, capture, &[]);
+        assert!(success, "case {name}: expected success, stdout={stdout}");
+        assert!(
+            stdout.contains("RESULT: PASSWORD FOUND") && stdout.contains("12345678"),
+            "case {name}: unexpected stdout: {stdout}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(900),
+            "case {name}: took {elapsed:?}, expected < 900ms"
+        );
+    }
+}
+
+#[test]
+fn crack_rejects_wrong_password_in_descriptor_v1_and_v3_captures() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("v1-wrong", versioned_capture(254, 1)),
+        ("v3-wrong", versioned_capture(2, 3)),
+    ];
+    for (name, capture) in cases {
+        let (success, stdout, _) = run_synthetic_words(name, capture, &[], "aaaaaaaa\nzzzzzzzz\n");
+        assert!(!success, "case {name}: expected failure, stdout={stdout}");
+        assert!(
+            stdout.contains("RESULT: NOT FOUND"),
+            "case {name}: unexpected stdout: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn crack_names_unsupported_descriptor_version() {
+    // Version 0 is AKM-defined (e.g. SHA384 AKMs): the tool must say so
+    // explicitly instead of a generic NO USABLE HANDSHAKE / NOT FOUND.
+    let capture = versioned_capture(2, 0);
+    let (success, stdout, _) = run_synthetic("v0-unsupported", capture, &[]);
+    assert!(!success, "expected failure, stdout={stdout}");
+    assert!(
+        stdout.contains("unsupported key descriptor version 0"),
+        "unexpected stdout: {stdout}"
+    );
+    assert!(
+        !stdout.contains("NOT FOUND"),
+        "must not claim exhaustion: {stdout}"
+    );
 }

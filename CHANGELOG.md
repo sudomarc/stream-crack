@@ -3,6 +3,7 @@
 All notable changes to StreamCrack are documented here. The website changelog is published from the same release history.
 
 ## Unreleased
+- Support key descriptor version 1 (WPA/TKIP, HMAC-MD5 MIC, descriptor type 254 or 2) and version 3 (PSK-SHA256, AES-128-CMAC MIC with KDF-SHA256 PTK derivation) handshakes in `--crack`; both previously reported NO USABLE HANDSHAKE even with the right password in the wordlist. Unsupported descriptor types/versions are now named explicitly in the result instead of failing silently.
 - Fix `--crack` taking at least one second even for a handful of candidates: the progress monitor now wakes promptly when the run finishes.
 - Recover the SSID from probe responses and from announcements that appear after the handshake; hidden (empty) SSIDs no longer block later announcements.
 - Accept M2+M3 handshake pairs when M1 was missed, and pair messages by replay counter so an earlier attempt cannot shadow the real pair. M4 is no longer mistaken for M2.

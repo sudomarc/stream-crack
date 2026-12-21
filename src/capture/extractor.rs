@@ -42,6 +42,10 @@ pub struct StreamingExtractor {
     pairs: HashMap<([u8; 6], [u8; 6]), PairState>,
     record_index: u64,
     emitted_count: usize,
+    /// Distinct reasons pairwise EAPOL-Key frames could not be verified
+    /// (unsupported descriptor type/version), bounded and deduplicated so
+    /// a hostile capture cannot grow this without limit.
+    unsupported: Vec<String>,
 }
 
 impl StreamingExtractor {
@@ -57,7 +61,15 @@ impl StreamingExtractor {
             pairs: HashMap::new(),
             record_index: 0,
             emitted_count: 0,
+            unsupported: Vec::new(),
         }
+    }
+
+    /// Reasons identifiable pairwise handshakes in this capture cannot be
+    /// verified (unsupported descriptor type/version). Empty when every
+    /// pairwise EAPOL-Key frame seen was supported.
+    pub fn unsupported_reasons(&self) -> &[String] {
+        &self.unsupported
     }
 
     /// Feed one packet record; returns any complete handshakes discovered.
@@ -77,6 +89,12 @@ impl StreamingExtractor {
 
         // Extract EAPOL candidate
         if let Some(cand) = crate::capture::extract_from_packet(record.link_type, &record.payload) {
+            if let Some(reason) = cand.unsupported_reason()
+                && self.unsupported.len() < 8
+                && !self.unsupported.contains(&reason)
+            {
+                self.unsupported.push(reason);
+            }
             let pair = if cand.mac_a <= cand.mac_b {
                 (cand.mac_a, cand.mac_b)
             } else {

@@ -219,6 +219,10 @@ fn unicast_macs(a1: &[u8; 6], a2: &[u8; 6], a3: &[u8; 6]) -> Option<([u8; 6], [u
 pub struct EapolCandidate {
     pub mac_a: [u8; 6],
     pub mac_b: [u8; 6],
+    /// EAPOL-Key descriptor type byte: 2 = RSN, 254 = WPA. Other values
+    /// are retained so the caller can report them instead of dropping the
+    /// frame silently.
+    pub descriptor_type: u8,
     pub key_info: u16,
     /// EAPOL-Key replay counter: M2 echoes M1's counter, M3 increments it.
     /// Used to pair messages from the same handshake attempt when a capture
@@ -232,10 +236,42 @@ pub struct EapolCandidate {
 }
 
 impl EapolCandidate {
+    /// Key descriptor version (Key Information bits 0..2): 1 = HMAC-MD5
+    /// (WPA/TKIP), 2 = HMAC-SHA1-128 (WPA2/CCMP), 3 = AES-128-CMAC
+    /// (PSK-SHA256). Version 0 is AKM-defined and not supported.
+    pub fn key_descriptor_version(&self) -> u16 {
+        self.key_info & 0x0007
+    }
+
+    /// Supported for verification: RSN (2) or WPA (254) descriptor with
+    /// key descriptor version 1, 2, or 3.
+    fn is_supported(&self) -> bool {
+        matches!(self.descriptor_type, 2 | 254) && matches!(self.key_descriptor_version(), 1..=3)
+    }
+
+    /// Why this pairwise EAPOL-Key frame cannot be verified, when the
+    /// reason is identifiable. Lets the CLI name the unsupported
+    /// descriptor instead of a generic NO USABLE HANDSHAKE.
+    pub fn unsupported_reason(&self) -> Option<String> {
+        if self.key_info & 0x0008 == 0 || self.is_supported() {
+            return None; // group-key frame, or verifiable
+        }
+        if !matches!(self.descriptor_type, 2 | 254) {
+            return Some(format!(
+                "unsupported EAPOL-Key descriptor type {} (only 2=RSN and 254=WPA are supported)",
+                self.descriptor_type
+            ));
+        }
+        Some(format!(
+            "unsupported key descriptor version {} (only 1=HMAC-MD5/TKIP, 2=HMAC-SHA1/CCMP and 3=AES-128-CMAC are supported)",
+            self.key_descriptor_version()
+        ))
+    }
+
     /// True for a pairwise M1 (ACK set, MIC clear).
     pub fn is_message1(&self) -> bool {
-        self.key_info & 0x0008 != 0
-            && self.key_info & 0x0007 == 0x0002
+        self.is_supported()
+            && self.key_info & 0x0008 != 0
             && self.key_info & 0x0080 != 0
             && self.key_info & 0x0100 == 0
     }
@@ -244,8 +280,8 @@ impl EapolCandidate {
     /// Secure bit distinguishes M2 from M4, which also carries a MIC but a
     /// zero nonce and cannot be verified without the SNonce from M2.
     pub fn is_message2(&self) -> bool {
-        self.key_info & 0x0008 != 0
-            && self.key_info & 0x0007 == 0x0002
+        self.is_supported()
+            && self.key_info & 0x0008 != 0
             && self.key_info & 0x0080 == 0
             && self.key_info & 0x0100 != 0
             && self.key_info & 0x0200 == 0
@@ -255,8 +291,8 @@ impl EapolCandidate {
     /// ANonce again, so an M2+M3 pair — common when M1 was missed — is
     /// enough to verify candidates against the M2 MIC.
     pub fn is_message3(&self) -> bool {
-        self.key_info & 0x0008 != 0
-            && self.key_info & 0x0007 == 0x0002
+        self.is_supported()
+            && self.key_info & 0x0008 != 0
             && self.key_info & 0x0080 != 0
             && self.key_info & 0x0100 != 0
             && self.key_info & 0x0040 != 0
@@ -278,16 +314,31 @@ pub fn assemble_handshake(
     ssid: Vec<u8>,
 ) -> Option<Handshake> {
     let m2 = candidates.iter().find(|c| c.is_message2())?;
+    // The ANonce source must belong to the same handshake flavour: a
+    // version mismatch means a different attempt or AKM, and pairing them
+    // would derive the wrong PTK/MIC algorithm.
+    let same_version =
+        |c: &EapolCandidate| c.key_descriptor_version() == m2.key_descriptor_version();
     let anonce_source = candidates
         .iter()
-        .find(|c| c.is_message1() && c.replay_counter == m2.replay_counter)
+        .find(|c| c.is_message1() && same_version(c) && c.replay_counter == m2.replay_counter)
+        .or_else(|| {
+            candidates.iter().find(|c| {
+                c.is_message3()
+                    && same_version(c)
+                    && c.replay_counter == m2.replay_counter.wrapping_add(1)
+            })
+        })
         .or_else(|| {
             candidates
                 .iter()
-                .find(|c| c.is_message3() && c.replay_counter == m2.replay_counter.wrapping_add(1))
+                .find(|c| c.is_message1() && same_version(c))
         })
-        .or_else(|| candidates.iter().find(|c| c.is_message1()))
-        .or_else(|| candidates.iter().find(|c| c.is_message3()))?;
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|c| c.is_message3() && same_version(c))
+        })?;
     let (nonce_a, mic_b, nonce_b) = (anonce_source.key_nonce?, m2.key_mic?, m2.key_nonce?);
     Some(Handshake {
         ssid,
@@ -296,7 +347,7 @@ pub fn assemble_handshake(
         a_nonce: Nonce::from_bytes(nonce_a),
         s_nonce: Nonce::from_bytes(nonce_b),
         m2: EapolFrame {
-            descriptor_type: 2,
+            descriptor_type: m2.descriptor_type,
             key_info: m2.key_info,
             key_length: 0,
             replay_counter: m2.replay_counter.to_be_bytes(),
@@ -361,16 +412,16 @@ fn parse_eapol_key(bytes: &[u8], mac_a: [u8; 6], mac_b: [u8; 6]) -> Option<Eapol
     let eapol = bytes.get(eapol_start..eapol_end)?.to_vec();
     let body = &eapol[4..];
 
-    // WPA2 RSN EAPOL-Key fixed layout:
+    // EAPOL-Key fixed layout (same for WPA descriptor 254 and RSN 2):
     // type(1) key_info(2) key_length(2) replay_counter(8) key_nonce(32)
     // key_iv(16) key_index(8) key_id(8) key_mic(16) key_data_length(2) ...
+    // Unsupported descriptor types/versions are still returned as
+    // candidates so the caller can report them explicitly; classification
+    // (is_message1/2/3) is what gates verification.
     if body.len() < 95 {
         return None;
     }
     let descriptor_type = body[0];
-    if descriptor_type != 2 {
-        return None; // only WPA2/RSN
-    }
 
     let key_info = u16::from_be_bytes([body[1], body[2]]);
     let replay_counter = u64::from_be_bytes(body[5..13].try_into().ok()?);
@@ -381,6 +432,7 @@ fn parse_eapol_key(bytes: &[u8], mac_a: [u8; 6], mac_b: [u8; 6]) -> Option<Eapol
     Some(EapolCandidate {
         mac_a,
         mac_b,
+        descriptor_type,
         key_info,
         replay_counter,
         key_nonce,
@@ -708,7 +760,7 @@ mod tests {
 
         let m2 = EapolFrame {
             descriptor_type: 2,
-            key_info: 0,
+            key_info: 0x010A, // pairwise M2, descriptor version 2
             key_length: 0,
             replay_counter: [0; 8],
             key_nonce: s_nonce,
@@ -762,6 +814,7 @@ mod tests {
         let cand = |key_info: u16| EapolCandidate {
             mac_a: [0x02, 0, 0, 0, 0, 1],
             mac_b: [0x02, 0, 0, 0, 0, 2],
+            descriptor_type: 2,
             key_info,
             replay_counter: 1,
             key_nonce: Some([0u8; 32]),
@@ -775,5 +828,21 @@ mod tests {
         // M4: MIC + Secure set, zero nonce — must not pose as M2.
         assert!(!cand(0x030A).is_message2());
         assert!(!cand(0x030A).is_message3());
+        // Descriptor versions 1 (TKIP) and 3 (AES-CMAC) classify too.
+        assert!(cand(0x0089).is_message1());
+        assert!(cand(0x0109).is_message2());
+        assert!(cand(0x008B).is_message1());
+        assert!(cand(0x010B).is_message2());
+        assert_eq!(cand(0x0109).unsupported_reason(), None);
+        // Version 0 is AKM-defined: not classified, but named explicitly.
+        assert!(!cand(0x0108).is_message2());
+        let reason = cand(0x0108).unsupported_reason().expect("reason named");
+        assert!(reason.contains("key descriptor version 0"), "{reason}");
+        // Unknown descriptor type: named explicitly as well.
+        let mut unknown = cand(0x010A);
+        unknown.descriptor_type = 1;
+        assert!(!unknown.is_message2());
+        let reason = unknown.unsupported_reason().expect("reason named");
+        assert!(reason.contains("descriptor type 1"), "{reason}");
     }
 }
