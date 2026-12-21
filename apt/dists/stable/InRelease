@@ -4,37 +4,37 @@ Hash: SHA512
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Tue, 01 Dec 2026 04:21:38 +0000
-Valid-Until: Tue, 08 Dec 2026 04:21:38 +0000
+Date: Mon, 21 Dec 2026 08:17:50 +0000
+Valid-Until: Mon, 28 Dec 2026 08:17:50 +0000
 Description: StreamCrack signed APT repository
 Label: StreamCrack
 Origin: StreamCrack
 Suite: stable
 MD5Sum:
- 6fbe1eb9fe3fa18705a7df02087d5725              782 main/binary-amd64/Packages
- 59cb29de4f0dce7f2ef3fad6096d8851              546 main/binary-amd64/Packages.gz
+ cbcb16954dd7cfc02806a1d8bcef6d34              782 main/binary-amd64/Packages
+ 25fe81f339f920436a5c10e76b1e6b7b              547 main/binary-amd64/Packages.gz
 SHA1:
- 56361d95198079382b91177123dd4e70f8b3c118              782 main/binary-amd64/Packages
- 43b65c16e70faf6e4a0231c8169fc09f1bfe16c1              546 main/binary-amd64/Packages.gz
+ 610b55299eb0422806640988a7ed1a93afe86bd0              782 main/binary-amd64/Packages
+ 74e0a51496521f73f562d718d86440b099213b20              547 main/binary-amd64/Packages.gz
 SHA256:
- 9a3a4faa226624e88bbc9966207368176f7505dc8acadba1d84eb371a3c130e3              782 main/binary-amd64/Packages
- a9a7d62e7fea3e2c2ed7e9a9922458a9f75f2fe0aad0a4264a2c448c4af9e55e              546 main/binary-amd64/Packages.gz
+ 422f0ead169433809bc8b0fd4d6c668b3adeb16e82c637c5f7cc549463f766e0              782 main/binary-amd64/Packages
+ f5414085259da038bde05d7fc79677c0d9067393a30ca054e1863d568d1b95df              547 main/binary-amd64/Packages.gz
 SHA512:
- 38efa801f20c9c59f626f89ef09fc63725583302be6d16b9790992bc2b6037be26e1a161470a9f55df07aebd881a8916e6339b6e172e1fb329668c55d51176fa              782 main/binary-amd64/Packages
- 627324bf7cea494359aaf39d7ec670e23babec2637812602559ff720a69396224bfc84a35e948e06a61c1378957cd34a7b6507cd1371a7368630a50b174ec8fd              546 main/binary-amd64/Packages.gz
+ 09c901e57a9c7b9d87faf46aa5f5cd644afe2dc88aea0dc98823c8ebb85b48a2674ea3471130ea515c45b21f91a97fba66fba9268afb8d5f7bbfb40a5836aff0              782 main/binary-amd64/Packages
+ 2083fe99d7ff9ea074527ab154d7bedba751a8ac793d42b79ea2c172b38193fc499cc896d568ea591320883f22a4d908cda088f11dbb654f9a43b4a940cc26e3              547 main/binary-amd64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEENh3fCYKtF6kwQu0nlVlf6Eo+qKUFAmsOS1IACgkQlVlf6Eo+
-qKVGeQ//Zs1Lc82VHWyq12UMO2ZE9caeAZzOA2+KdVjrvVHAt+uSYr+Zcz8Ya1+n
-AtHr70q2fBS4hSFGqKCedEsQiCvsVz8GKaBSNFE+Vjqd1bF8TqHt8+Dw5Sf1djzq
-Yq85EvkuiQiiovXPKaliBRVj+fLrSUhHvbMHOgl8MqMkVXFBRTwo1XxnII0jWFyw
-bXNf1FEGmsf8zAiiRvZnan2oyt0NRPvLig8Q5a6E5JQzBtrLaTymN15cezRdhZuT
-hd26FdqHbZ87i9dHYzy8QRhNwGQDmHLz5SdeGgJrDtrN+886+0gZa45f1ZwkRgL2
-U5tSQgAdL93f+sQESr4e61Dq5c5zkkMr6/6WAMmDV4BEBmNfIpiPFhWSTlOBDNoW
-joBXsW7n2qBhqhZ5JJs3yT4VE3z1lNzEBPjwiTYa9WJ5t4oJFAjSN64MWMXM7j0m
-gdi+RqNqgAFPrQydFtMugtjRihi48WHGiFK7soUJKAa6u1d95DUXQTQPS0g1ix+m
-zklq8HHb0TZKoMdKvhTeSMKYnCID2+rrNFG5n6dAR8/9X9WawPAggNVJdspit2VK
-QdvQV0WjmJoVeJvSavdTuj5b9iFszw6NeGV026sV5aMKeO2JNCvmwD8PMFY1aV9T
-WrfZ+rYIJvRi9CGSS/at1nv2kqgYxKL+PXVIN6GQMY7rA71R7oQ=
-=2SBi
+iQIzBAEBCgAdFiEENh3fCYKtF6kwQu0nlVlf6Eo+qKUFAmso4K4ACgkQlVlf6Eo+
+qKXgew/+MbED6wotB/Es3dIJAW5Ouf3PNQTQICvpRoZ19yzIbyQnUbOKcLLkclOI
+yTqIsq8xu56HRSc5+wQ05BQ+NHFnhmKjoeCKBtFh7oCZdEOTdvJUk88KsRAwm+Yi
+G8tR/fjk1kFvudklHZwVlq2KXL4sGw2msG7gusXlw5fGSchmXAt8Ndg6Khb4nFaa
+rPw+2LScoqOXJIpXhYFBEw/GaRKxxE/rK1A9YXmqLp/4sMmPqtB6wGszV3r/Qat0
+b7WILUwuTkWWK5MwDjBcEYUsVpn/8qHRH2RB4nd29lovjL2VobvdCGlIJSC7OHH6
+I1NXlI2lnhvl1TwvN9KKEzJcytV1JJ/Ypq9jv5xlKYWMze7d2V3AJAySsD3K5saR
+bYVd6SUnweQIR/IUdFuIb4C6NBd6c7WSsf86p0eLND5GC+8cB9yCTSFTRZWiw1Oj
+wiOK3lk33iCsRU0VEZdCiNk6ImAB36eZmT+5XR7z43hP3SsA0pxEf+/EIOFUn4Bg
+mx4bmJcvlFJ3+dTyVHPvf/1jhMhCgph2DLxYplJ8dqtyiqlm0eBMfT51VOKEKuZK
+mrP3JqbNSi3//MLSqncbjAIXNnm9IpyyXjckGcKzGnjST4f07tm/dZGwxie//cUc
+cfCJwpW+anzCrvVNeuDTBnPvjVPVmY8/wFhvdN/Cz8WaHGntljA=
+=9VsA
 -----END PGP SIGNATURE-----
