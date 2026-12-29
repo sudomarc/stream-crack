@@ -277,7 +277,18 @@ fn run_crack(
                 Box::new(CharsetSource::new(spec, u64::MAX)?)
             }
             (None, None, None, None, Some(path)) => {
-                let contents = std::fs::read_to_string(path)?;
+                // A mask config is one short line; never load an
+                // unbounded file into memory.
+                use std::io::Read as _;
+                let mut contents = String::new();
+                std::fs::File::open(&path)?
+                    .take(64 * 1024 + 1)
+                    .read_to_string(&mut contents)?;
+                if contents.len() > 64 * 1024 {
+                    return Err(Error::Configuration {
+                        message: "mask file exceeds 64 KiB".to_string(),
+                    });
+                }
                 let spec = CharsetSpec::parse_config(&contents)?;
                 Box::new(CharsetSource::new(spec, u64::MAX)?)
             }

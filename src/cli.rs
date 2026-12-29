@@ -180,6 +180,12 @@ impl Cli {
         if !crack && source_count != 0 {
             return Err("candidate source options require --crack".to_string());
         }
+        if tui && crack {
+            return Err("--tui and --crack cannot be combined".to_string());
+        }
+        if output.is_some() && (tui || crack) {
+            return Err("--output exports an inspection report and cannot be combined with --tui or --crack".to_string());
+        }
         if let Some(name) = &ssid {
             if !crack {
                 return Err("--ssid requires --crack".to_string());
@@ -334,6 +340,33 @@ mod tests {
                 "capture.cap".into(),
                 "--ssid".into(),
                 "TestNet".into()
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parsing_rejects_conflicting_modes() {
+        // These combinations previously ran one mode and silently
+        // ignored the other flag.
+        assert!(
+            Cli::parse_from(vec![
+                "capture.pcap".into(),
+                "--tui".into(),
+                "--crack".into(),
+                "--wordlist".into(),
+                "words.txt".into(),
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::parse_from(vec![
+                "capture.pcap".into(),
+                "--crack".into(),
+                "--wordlist".into(),
+                "words.txt".into(),
+                "--output".into(),
+                "report.json".into(),
             ])
             .is_err()
         );

@@ -30,6 +30,9 @@ impl CharsetSpec {
         let mut charset = None;
         let mut length = None;
         for field in text.split(';') {
+            if field.trim().is_empty() {
+                continue; // trailing ';' or blank lines in a mask file
+            }
             let (key, value) = field
                 .split_once('=')
                 .ok_or_else(|| invalid("expected key = value separated by ';'"))?;
@@ -237,6 +240,12 @@ mod tests {
     #[test]
     fn parses_compact_configuration_line() {
         let spec = CharsetSpec::parse_config("charset = [a-z,0-9,@,#]; length = 8-12").unwrap();
+        assert_eq!((spec.min_length, spec.max_length), (8, 12));
+    }
+
+    #[test]
+    fn parses_config_with_trailing_semicolon_and_newline() {
+        let spec = CharsetSpec::parse_config("charset = [a-z,0-9]; length = 8-12;\n").unwrap();
         assert_eq!((spec.min_length, spec.max_length), (8, 12));
     }
 
