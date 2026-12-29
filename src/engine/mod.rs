@@ -986,7 +986,8 @@ impl CandidateSource for StdinSource {
 ///   ?d  digit 0-9
 ///   ?s  space and "!@#$%^&*()-_=+[]{}|;:,.<>?/~`"
 ///   ?a  all of the above
-///   any other byte is literal.
+///   ??  a literal question mark
+///   any other printable ASCII byte is literal.
 ///
 /// Positions are enumerated in odometer order; capped at `max_total`.
 pub struct MaskSource {
@@ -995,6 +996,8 @@ pub struct MaskSource {
     done: bool,
     emitted: u64,
     max_total: u64,
+    total: u64,
+    total_saturated: bool,
 }
 
 impl MaskSource {
@@ -1017,20 +1020,30 @@ impl MaskSource {
                         all.extend_from_slice(b" !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~");
                         all
                     }
+                    b'?' => vec![b'?'],
                     other => {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
-                            format!("unknown mask placeholder ?{:?}", other as char),
+                            format!("unknown mask placeholder ?{}", other as char),
                         ));
                     }
                 };
                 charsets.push(set);
                 i += 2;
             } else {
+                if !(0x20..=0x7e).contains(&bytes[i]) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "mask literals must be printable ASCII",
+                    ));
+                }
                 charsets.push(vec![bytes[i]]);
                 i += 1;
             }
-            if bytes.len() > MAX_PASSWORD_LEN && i > 64 {
+            // Length is counted in password positions, not mask bytes:
+            // each ?x placeholder is one position but two bytes, so a
+            // 40-position mask (80 bytes) is a valid 40-char PSK space.
+            if charsets.len() > MAX_PASSWORD_LEN {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "mask exceeds maximum WPA2 PSK length (63)",
@@ -1040,11 +1053,18 @@ impl MaskSource {
         if charsets.is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty mask"));
         }
+        // Saturate instead of rejecting: a 40-digit mask space exceeds
+        // u64, but the pipeline candidate cap bounds the actual search.
         let mut total: u64 = 1;
+        let mut total_saturated = false;
         for charset in &charsets {
-            total = total.checked_mul(charset.len() as u64).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "mask space overflows u64")
-            })?;
+            match total.checked_mul(charset.len() as u64) {
+                Some(value) => total = value,
+                None => {
+                    total = u64::MAX;
+                    total_saturated = true;
+                }
+            }
         }
         if total > max_total {
             return Err(io::Error::new(
@@ -1059,6 +1079,8 @@ impl MaskSource {
             done: false,
             emitted: 0,
             max_total,
+            total,
+            total_saturated,
         })
     }
 }
@@ -1094,7 +1116,7 @@ impl CandidateSource for MaskSource {
     }
 
     fn remaining_hint(&self) -> u64 {
-        self.max_total.saturating_sub(self.emitted)
+        self.total.min(self.max_total).saturating_sub(self.emitted)
     }
 
     fn reset(&mut self) -> Result<(), io::Error> {
@@ -1118,7 +1140,11 @@ impl BatchedCandidateSource for MaskSource {
     }
 
     fn exact_total(&self) -> Option<u64> {
-        Some(self.max_total)
+        if self.total_saturated {
+            None // space exceeds u64; only the search cap is exact
+        } else {
+            Some(self.total.min(self.max_total))
+        }
     }
 }
 
@@ -1244,6 +1270,22 @@ mod tests {
             seen,
             vec!["a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "b0", "b1"]
         );
+    }
+
+    #[test]
+    fn mask_source_accepts_up_to_63_positions() {
+        // Regression: length was checked against mask bytes, rejecting
+        // any mask with more than 32 placeholders.
+        let mask40 = "?d".repeat(40);
+        let mut source = MaskSource::new(&mask40, u64::MAX).unwrap();
+        assert_eq!(source.next().unwrap().unwrap().len(), 40);
+        assert!(MaskSource::new(&"?d".repeat(63), u64::MAX).is_ok());
+        assert!(MaskSource::new(&"?d".repeat(64), u64::MAX).is_err());
+        // ?? is a literal question mark (hashcat-compatible).
+        let mut literal = MaskSource::new("pass??word", 10).unwrap();
+        assert_eq!(literal.next().unwrap().unwrap(), b"pass?word".to_vec());
+        assert_eq!(literal.exact_total(), Some(1));
+        assert_eq!(literal.remaining_hint(), 0);
     }
 
     #[test]

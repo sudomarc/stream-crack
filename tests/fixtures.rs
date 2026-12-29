@@ -155,7 +155,7 @@ pub fn block(block_type: u32, body: &[u8]) -> Vec<u8> {
 /// PCAPNG Section Header Block (little-endian byte-order magic, version 1.0).
 pub fn pcapng_shb() -> Vec<u8> {
     let body = [
-        0x04, 0x03, 0x02, 0x01, // byte-order magic (little-endian: 0x01020304)
+        0x4D, 0x3C, 0x2B, 0x1A, // byte-order magic 0x1A2B3C4D, little-endian
         0x01, 0x00, // major version 1
         0x00, 0x00, // minor version 0
         0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // section length: unknown
@@ -191,5 +191,44 @@ pub fn pcapng(interface_link_type: u32, packets: &[(Vec<u8>, u32)]) -> Vec<u8> {
     for (index, (payload, orig_len)) in packets.iter().enumerate() {
         out.extend_from_slice(&pcapng_epb(0, index as u64 * 1_000_000, payload, *orig_len));
     }
+    out
+}
+
+/// Big-endian PCAPNG: SHB, one IDB, then one EPB. Every field, block
+/// headers included, is written in the section byte order.
+#[allow(dead_code)] // used by capture_parser, dead in this target
+pub fn pcapng_be(interface_link_type: u32, payload: &[u8]) -> Vec<u8> {
+    fn block_be(block_type: u32, body: &[u8]) -> Vec<u8> {
+        let mut body = body.to_vec();
+        while !body.len().is_multiple_of(4) {
+            body.push(0);
+        }
+        let total = (8 + body.len() + 4) as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(&block_type.to_be_bytes());
+        out.extend_from_slice(&total.to_be_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&total.to_be_bytes());
+        out
+    }
+    let mut shb_body = Vec::new();
+    shb_body.extend_from_slice(&0x1A2B3C4Du32.to_be_bytes());
+    shb_body.extend_from_slice(&1u16.to_be_bytes());
+    shb_body.extend_from_slice(&0u16.to_be_bytes());
+    shb_body.extend_from_slice(&(-1i64).to_be_bytes());
+    let mut idb_body = Vec::new();
+    idb_body.extend_from_slice(&(interface_link_type as u16).to_be_bytes());
+    idb_body.extend_from_slice(&0u16.to_be_bytes());
+    idb_body.extend_from_slice(&65_535u32.to_be_bytes());
+    let mut epb_body = Vec::new();
+    epb_body.extend_from_slice(&0u32.to_be_bytes()); // interface id
+    epb_body.extend_from_slice(&0u32.to_be_bytes()); // timestamp high
+    epb_body.extend_from_slice(&1_000_000u32.to_be_bytes()); // timestamp low
+    epb_body.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    epb_body.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    epb_body.extend_from_slice(payload);
+    let mut out = block_be(0x0A0D0D0A, &shb_body);
+    out.extend_from_slice(&block_be(0x00000001, &idb_body));
+    out.extend_from_slice(&block_be(0x00000006, &epb_body));
     out
 }

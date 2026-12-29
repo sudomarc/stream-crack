@@ -55,7 +55,12 @@ using exactly one candidate source:
     streamcrack --crack --mask-file password.mask capture.pcap
 
 Search is capped at 10,000,000 tested candidates, progress is reported while
-running, and Ctrl+C stops between candidate verifications. Run
+running, and Ctrl+C stops between candidate verifications. Candidates are
+verified in parallel batches: when a match is found no new batch starts,
+but verifications already in flight finish, so the reported tested count
+can exceed the password's position in the candidate source. Exit status
+is 0 only when the password is found (or an inspection/TUI run succeeds);
+NOT FOUND, INCOMPLETE, NO USABLE HANDSHAKE, ABORTED, and errors exit 1. Run
 `streamcrack --help` for all options and `streamcrack --help-mask` for the mask
 syntax guide. Only audit networks and captures you own or are authorized to
 assess; all processing is local and offline.
@@ -66,7 +71,10 @@ HMAC-SHA1 MIC), and version 3 (PSK-SHA256, AES-128-CMAC MIC with KDF-SHA256
 PTK derivation). Other descriptor versions (for example version 0,
 AKM-defined SHA384 suites) and fast-transition (802.11r) PTK derivation are
 not supported; when a capture contains only unsupported handshakes, the tool
-names the unsupported descriptor instead of reporting NOT FOUND.
+names the unsupported descriptor (or the 802.11r AKM) instead of reporting
+NOT FOUND. Captures may be PCAP or PCAPNG (either byte order) with
+Ethernet (link type 1), raw 802.11 (105), or radiotap (127) frames; see
+docs/FORMATS.md.
 
 ## Development checks
     cargo fmt --all -- --check

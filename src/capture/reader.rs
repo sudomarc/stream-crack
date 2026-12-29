@@ -12,6 +12,10 @@ use super::pcapng::PcapngStream;
 #[cfg(feature = "fuzz")]
 use arbitrary::Arbitrary;
 
+/// Cap on retained parser diagnostics, so a hostile capture cannot grow
+/// memory without bound by triggering one warning per record.
+pub(crate) const MAX_DIAGNOSTICS: usize = 128;
+
 /// Byte order of a capture file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteOrder {

@@ -5,6 +5,7 @@ edition = "2024"
 description = "Offline WPA2-related capture metadata inspector and synthetic protocol laboratory"
 license = "MIT"
 readme = "README.md"
+default-run = "streamcrack"
 
 [dependencies]
 thiserror = "1"

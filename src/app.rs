@@ -163,12 +163,12 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
         crate::capture::CaptureFormat::Pcap => CaptureFormat::Pcap,
         crate::capture::CaptureFormat::Pcapng => CaptureFormat::Pcapng,
     };
-    let link_types = reader.link_types();
-
     let mut summary = CaptureSummary {
         source: config.input.clone(),
         format,
-        link_types: link_types.clone(),
+        // Filled in after reading: PCAPNG interfaces are only known once
+        // their Interface Description Blocks have been seen.
+        link_types: Vec::new(),
         packet_count: 0,
         captured_bytes: 0,
         offered_bytes: 0,
@@ -193,6 +193,21 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
         summary.offered_bytes += u64::from(record.orig_len);
         summary.first_timestamp = summary.first_timestamp.or(Some(record.timestamp));
         summary.last_timestamp = Some(record.timestamp);
+        // Retained per-frame metadata must respect the memory budget too;
+        // --max-memory previously only constrained the crack pipeline.
+        let retained = summary
+            .frames
+            .len()
+            .saturating_add(1)
+            .saturating_mul(std::mem::size_of::<FrameMetadata>());
+        if retained > config.limits.max_memory {
+            return Err(Error::LimitExceeded {
+                message: format!(
+                    "retained frame metadata exceeds max_memory {} bytes",
+                    config.limits.max_memory
+                ),
+            });
+        }
         summary.frames.push(FrameMetadata {
             index: record.index,
             timestamp: record.timestamp,
@@ -203,6 +218,7 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
         });
     }
 
+    summary.link_types = reader.link_types();
     summary.diagnostics = reader.diagnostics().to_vec();
     Ok(summary)
 }
@@ -261,7 +277,18 @@ fn run_crack(
                 Box::new(CharsetSource::new(spec, u64::MAX)?)
             }
             (None, None, None, None, Some(path)) => {
-                let contents = std::fs::read_to_string(path)?;
+                // A mask config is one short line; never load an
+                // unbounded file into memory.
+                use std::io::Read as _;
+                let mut contents = String::new();
+                std::fs::File::open(&path)?
+                    .take(64 * 1024 + 1)
+                    .read_to_string(&mut contents)?;
+                if contents.len() > 64 * 1024 {
+                    return Err(Error::Configuration {
+                        message: "mask file exceeds 64 KiB".to_string(),
+                    });
+                }
                 let spec = CharsetSpec::parse_config(&contents)?;
                 Box::new(CharsetSource::new(spec, u64::MAX)?)
             }

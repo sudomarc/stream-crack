@@ -36,12 +36,12 @@ MASK EXAMPLES:
 
 CHARACTERS: a-z lowercase, A-Z uppercase, 0-9 digits; list symbols explicitly.
 LENGTH: 8 means exactly 8 characters; 8-32 means any length in that range.
-LEGACY TOKENS: ?l lowercase, ?u uppercase, ?d digits, ?s symbols, ?a all.
+LEGACY TOKENS: ?l lowercase, ?u uppercase, ?d digits, ?s symbols, ?a all, ?? literal ?.\nMask length is 8-63 positions.
 
 EXAMPLE:
     streamcrack -c --charset '[a-z,0-9]' --length 8-12 capture.pcap
 
-Search is capped at 10,000,000 tested candidates. The final status distinguishes a match, exhausted candidates, a reached limit, and a missing handshake. Large spaces may remain incomplete. Progress refreshes every second with the tested count, speed, and elapsed time. Ctrl+C stops between candidate verifications and reports ABORTED. \"NO RECENT PROGRESS\" means no candidate has completed in five seconds; it does not prove a deadlock. Processing is local and offline.
+Captures: PCAP/PCAPNG (either byte order), Ethernet/raw 802.11/radiotap frames. Descriptor versions 1 (TKIP), 2 (CCMP) and 3 (AES-CMAC) are verifiable; other versions and 802.11r are named as unsupported. Exit status 0 means found (or inspection ok); NOT FOUND/INCOMPLETE/NO USABLE HANDSHAKE/ABORTED/errors exit 1. Verification is parallel: in-flight candidates finish after a match, so the tested count can exceed the password position. Search is capped at 10,000,000 tested candidates. The final status distinguishes a match, exhausted candidates, a reached limit, and a missing handshake. Large spaces may remain incomplete. Progress refreshes every second with the tested count, speed, and elapsed time. Ctrl+C stops between candidate verifications and reports ABORTED. \"NO RECENT PROGRESS\" means no candidate has completed in five seconds; it does not prove a deadlock. Processing is local and offline.
 ";
 
 const MASK_HELP: &str = "MASK SYNTAX
@@ -56,7 +56,7 @@ Use comma-separated ASCII characters or ascending ranges inside brackets.
 Use N for an exact length or MIN-MAX for an inclusive range.
 Supported password lengths are 8-63 characters. Duplicate characters are ignored.
 
-Legacy --mask tokens remain supported: ?l, ?u, ?d, ?s and ?a.
+Legacy --mask tokens remain supported: ?l, ?u, ?d, ?s, ?a and ?? (literal ?).\nA mask is 8-63 positions; each token is one position.
 ";
 
 /// Command-line arguments parsed from `std::env::args`.
@@ -179,6 +179,12 @@ impl Cli {
         }
         if !crack && source_count != 0 {
             return Err("candidate source options require --crack".to_string());
+        }
+        if tui && crack {
+            return Err("--tui and --crack cannot be combined".to_string());
+        }
+        if output.is_some() && (tui || crack) {
+            return Err("--output exports an inspection report and cannot be combined with --tui or --crack".to_string());
         }
         if let Some(name) = &ssid {
             if !crack {
@@ -334,6 +340,33 @@ mod tests {
                 "capture.cap".into(),
                 "--ssid".into(),
                 "TestNet".into()
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parsing_rejects_conflicting_modes() {
+        // These combinations previously ran one mode and silently
+        // ignored the other flag.
+        assert!(
+            Cli::parse_from(vec![
+                "capture.pcap".into(),
+                "--tui".into(),
+                "--crack".into(),
+                "--wordlist".into(),
+                "words.txt".into(),
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::parse_from(vec![
+                "capture.pcap".into(),
+                "--crack".into(),
+                "--wordlist".into(),
+                "words.txt".into(),
+                "--output".into(),
+                "report.json".into(),
             ])
             .is_err()
         );

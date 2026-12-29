@@ -11,7 +11,7 @@ use streamcrack::domain::DiagnosticKind;
 use streamcrack::error::Error;
 
 mod fixtures;
-use crate::fixtures::{pcap, pcap_be, pcap_packet_header, pcapng, write_fixture};
+use crate::fixtures::{pcap, pcap_be, pcap_packet_header, pcapng, pcapng_be, write_fixture};
 
 fn default_limits() -> Limits {
     Limits::default()
@@ -261,4 +261,72 @@ fn pcap_file_header_fields() -> [u8; 24] {
 
 fn pcapng_shb_vec() -> Vec<u8> {
     crate::fixtures::pcapng_shb()
+}
+
+#[test]
+fn valid_big_endian_pcapng_with_real_byte_order_magic() {
+    // Real PCAPNG writers store 0x1A2B3C4D as the SHB byte-order magic;
+    // a big-endian section writes every field, block headers included,
+    // big-endian. This previously failed with "unknown byte-order magic"
+    // (little-endian) or a bogus block-size limit (big-endian).
+    let path = write_fixture("pcapng-be", &pcapng_be(105, &[0x01u8; 6]));
+    let limits = default_limits();
+    let records: Vec<_> = read_all(&path, &limits)
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .expect("reader errored");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].link_type, 105);
+    assert_eq!(records[0].caplen, 6);
+    assert_eq!(records[0].payload, vec![0x01u8; 6]);
+}
+
+#[test]
+fn pcapng_summary_reports_interface_link_types() {
+    // Interfaces are only known after their IDB is read; the summary
+    // previously captured link_types before reading and reported [].
+    let path = write_fixture("pcapng-summary", &pcapng(105, &[(vec![0x01u8; 6], 6)]));
+    let config = streamcrack::config::Config {
+        input: path,
+        output: None,
+        limits: default_limits(),
+    };
+    let summary = inspect(&config).expect("inspect ok");
+    assert_eq!(summary.link_types, vec![105]);
+    assert_eq!(summary.packet_count, 1);
+}
+
+#[test]
+fn diagnostics_are_capped_on_hostile_capture() {
+    // 5,000 packets whose captured length exceeds the original length
+    // each produce a diagnostic; retained diagnostics must stay bounded.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&4u16.to_le_bytes());
+    bytes.extend_from_slice(&0i32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&65_535u32.to_le_bytes());
+    bytes.extend_from_slice(&105u32.to_le_bytes());
+    for _ in 0..5_000 {
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // ts sec
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // ts frac
+        bytes.extend_from_slice(&1u32.to_le_bytes()); // incl_len
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // orig_len < incl_len
+        bytes.push(0xAA);
+    }
+    let path = write_fixture("diag-flood", &bytes);
+    let config = streamcrack::config::Config {
+        input: path,
+        output: None,
+        limits: default_limits(),
+    };
+    let summary = inspect(&config).expect("inspect ok");
+    assert_eq!(summary.packet_count, 5_000);
+    assert!(
+        summary.diagnostics.len() <= 128,
+        "diagnostics not bounded: {}",
+        summary.diagnostics.len()
+    );
+    assert!(!summary.diagnostics.is_empty());
 }

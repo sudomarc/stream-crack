@@ -232,6 +232,10 @@ pub struct EapolCandidate {
     pub key_mic: Option<[u8; 16]>,
     /// Offset of key_mic within `eapol` (verified against WPA2 fixed layout).
     pub mic_offset: usize,
+    /// True when the M2 key data carries an RSN AKM suite for
+    /// fast transition (802.11r): the PTK comes from the PMK-R0/R1
+    /// hierarchy, which this tool does not derive.
+    pub fast_transition: bool,
     pub eapol: Vec<u8>,
 }
 
@@ -246,7 +250,9 @@ impl EapolCandidate {
     /// Supported for verification: RSN (2) or WPA (254) descriptor with
     /// key descriptor version 1, 2, or 3.
     fn is_supported(&self) -> bool {
-        matches!(self.descriptor_type, 2 | 254) && matches!(self.key_descriptor_version(), 1..=3)
+        !self.fast_transition
+            && matches!(self.descriptor_type, 2 | 254)
+            && matches!(self.key_descriptor_version(), 1..=3)
     }
 
     /// Why this pairwise EAPOL-Key frame cannot be verified, when the
@@ -255,6 +261,12 @@ impl EapolCandidate {
     pub fn unsupported_reason(&self) -> Option<String> {
         if self.key_info & 0x0008 == 0 || self.is_supported() {
             return None; // group-key frame, or verifiable
+        }
+        if self.fast_transition {
+            return Some(
+                "unsupported fast-transition (802.11r) handshake: PTK derivation via the PMK-R0/R1 hierarchy is not supported"
+                    .to_string(),
+            );
         }
         if !matches!(self.descriptor_type, 2 | 254) {
             return Some(format!(
@@ -313,50 +325,89 @@ pub fn assemble_handshake(
     candidates: &[EapolCandidate],
     ssid: Vec<u8>,
 ) -> Option<Handshake> {
-    let m2 = candidates.iter().find(|c| c.is_message2())?;
-    // The ANonce source must belong to the same handshake flavour: a
-    // version mismatch means a different attempt or AKM, and pairing them
-    // would derive the wrong PTK/MIC algorithm.
-    let same_version =
-        |c: &EapolCandidate| c.key_descriptor_version() == m2.key_descriptor_version();
-    let anonce_source = candidates
-        .iter()
-        .find(|c| c.is_message1() && same_version(c) && c.replay_counter == m2.replay_counter)
-        .or_else(|| {
-            candidates.iter().find(|c| {
-                c.is_message3()
-                    && same_version(c)
-                    && c.replay_counter == m2.replay_counter.wrapping_add(1)
-            })
-        })
-        .or_else(|| {
-            candidates
+    assemble_handshake_matching(pair, candidates, ssid, true)
+}
+
+/// As [`assemble_handshake`], but `allow_replay_mismatch` controls the
+/// fallback pairing. Streaming callers must pass `false` while more
+/// packets may still arrive: pairing a stale M2 with the next attempt's
+/// M1 on replay mismatch emits a handshake that can never verify and
+/// discards the pair before the real M2 arrives. The fallback is only
+/// safe once the whole capture has been seen (some synthetic generators
+/// do not echo the replay counter).
+pub(crate) fn assemble_handshake_matching(
+    pair: ([u8; 6], [u8; 6]),
+    candidates: &[EapolCandidate],
+    ssid: Vec<u8>,
+    allow_replay_mismatch: bool,
+) -> Option<Handshake> {
+    // Every M2 is tried, replay-matched pairings first across all of
+    // them: the first M2 in the capture may belong to an abandoned
+    // attempt while a later M2 completes a verifiable pair.
+    for replay_matched_only in [true, false] {
+        if !replay_matched_only && !allow_replay_mismatch {
+            break;
+        }
+        for m2 in candidates.iter().filter(|c| c.is_message2()) {
+            // The ANonce source must belong to the same handshake flavour:
+            // a version mismatch means a different attempt or AKM, and
+            // pairing them would derive the wrong PTK/MIC algorithm.
+            let same_version =
+                |c: &EapolCandidate| c.key_descriptor_version() == m2.key_descriptor_version();
+            let anonce_source = candidates
                 .iter()
-                .find(|c| c.is_message1() && same_version(c))
-        })
-        .or_else(|| {
-            candidates
-                .iter()
-                .find(|c| c.is_message3() && same_version(c))
-        })?;
-    let (nonce_a, mic_b, nonce_b) = (anonce_source.key_nonce?, m2.key_mic?, m2.key_nonce?);
-    Some(Handshake {
-        ssid,
-        ap_mac: MacAddr::from_bytes(pair.0),
-        sta_mac: MacAddr::from_bytes(pair.1),
-        a_nonce: Nonce::from_bytes(nonce_a),
-        s_nonce: Nonce::from_bytes(nonce_b),
-        m2: EapolFrame {
-            descriptor_type: m2.descriptor_type,
-            key_info: m2.key_info,
-            key_length: 0,
-            replay_counter: m2.replay_counter.to_be_bytes(),
-            key_nonce: Nonce::from_bytes(nonce_b),
-            key_mic: mic_b,
-            mic_offset_within_raw: m2.mic_offset,
-            raw: m2.eapol.clone(),
-        },
-    })
+                .find(|c| {
+                    c.is_message1() && same_version(c) && c.replay_counter == m2.replay_counter
+                })
+                .or_else(|| {
+                    candidates.iter().find(|c| {
+                        c.is_message3()
+                            && same_version(c)
+                            && c.replay_counter == m2.replay_counter.wrapping_add(1)
+                    })
+                })
+                .or_else(|| {
+                    if replay_matched_only {
+                        None
+                    } else {
+                        candidates
+                            .iter()
+                            .find(|c| c.is_message1() && same_version(c))
+                            .or_else(|| {
+                                candidates
+                                    .iter()
+                                    .find(|c| c.is_message3() && same_version(c))
+                            })
+                    }
+                });
+            let Some(anonce_source) = anonce_source else {
+                continue;
+            };
+            let (Some(nonce_a), Some(mic_b), Some(nonce_b)) =
+                (anonce_source.key_nonce, m2.key_mic, m2.key_nonce)
+            else {
+                continue;
+            };
+            return Some(Handshake {
+                ssid,
+                ap_mac: MacAddr::from_bytes(pair.0),
+                sta_mac: MacAddr::from_bytes(pair.1),
+                a_nonce: Nonce::from_bytes(nonce_a),
+                s_nonce: Nonce::from_bytes(nonce_b),
+                m2: EapolFrame {
+                    descriptor_type: m2.descriptor_type,
+                    key_info: m2.key_info,
+                    key_length: 0,
+                    replay_counter: m2.replay_counter.to_be_bytes(),
+                    key_nonce: Nonce::from_bytes(nonce_b),
+                    key_mic: mic_b,
+                    mic_offset_within_raw: m2.mic_offset,
+                    raw: m2.eapol.clone(),
+                },
+            });
+        }
+    }
+    None
 }
 
 /// Extract at most one EAPOL-Key message from one packet payload.
@@ -428,6 +479,11 @@ fn parse_eapol_key(bytes: &[u8], mac_a: [u8; 6], mac_b: [u8; 6]) -> Option<Eapol
     let key_nonce = body[13..45].try_into().ok();
     let key_mic = body[77..93].try_into().ok();
     let mic_offset_in_eapol = 4 + 77usize;
+    let key_data_len = u16::from_be_bytes([body[93], body[94]]) as usize;
+    let key_data = body
+        .get(95..95usize.saturating_add(key_data_len))
+        .unwrap_or(&[]);
+    let fast_transition = rsn_akm_is_fast_transition(key_data);
 
     Some(EapolCandidate {
         mac_a,
@@ -438,8 +494,55 @@ fn parse_eapol_key(bytes: &[u8], mac_a: [u8; 6], mac_b: [u8; 6]) -> Option<Eapol
         key_nonce,
         key_mic,
         mic_offset: mic_offset_in_eapol,
+        fast_transition,
         eapol,
     })
+}
+
+/// True when EAPOL key data carries an RSN information element whose AKM
+/// suite list includes a fast-transition (802.11r) suite: 00-0F-AC types
+/// 3 (FT-802.1X), 4 (FT-PSK), 9 (FT-SAE) or 12 (FT-802.1X-SHA384).
+/// Key data is plaintext in M2, which is where the RSN IE appears;
+/// malformed or encrypted key data simply yields `false`.
+fn rsn_akm_is_fast_transition(key_data: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 2 <= key_data.len() {
+        let (tag, len) = (key_data[i], key_data[i + 1] as usize);
+        let Some(end) = i.checked_add(2).and_then(|v| v.checked_add(len)) else {
+            return false;
+        };
+        if end > key_data.len() {
+            return false;
+        }
+        if tag == 48 {
+            // RSN IE: version(2) group cipher(4) pairwise count(2 LE)
+            // pairwise suites(4 each) AKM count(2 LE) AKM suites(4 each).
+            let ie = &key_data[i + 2..end];
+            let count_at = |at: usize| -> Option<usize> {
+                ie.get(at..at + 2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]) as usize)
+            };
+            let Some(pairwise) = count_at(6) else {
+                return false;
+            };
+            let akm_count_at = 8usize.saturating_add(pairwise.saturating_mul(4));
+            let Some(akms) = count_at(akm_count_at) else {
+                return false;
+            };
+            for n in 0..akms {
+                let at = akm_count_at + 2 + n * 4;
+                if let Some(suite) = ie.get(at..at + 4)
+                    && suite[..3] == [0x00, 0x0F, 0xAC]
+                    && matches!(suite[3], 3 | 4 | 9 | 12)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        i = end;
+    }
+    false
 }
 
 /// Extract the (BSSID, SSID) announced by a beacon or probe-response frame.
@@ -485,8 +588,10 @@ pub fn extract_beacon_bssid_ssid(link_type: u32, payload: &[u8]) -> Option<([u8;
         }
         if tag == 0 {
             let ssid = &ies[i + 2..end];
-            if ssid.is_empty() || ssid.iter().all(|b| *b == 0) {
-                return None; // hidden SSID: keep looking at later frames
+            if ssid.is_empty() || ssid.len() > 32 || ssid.iter().all(|b| *b == 0) {
+                // Hidden SSID, or an over-long (invalid) one that can
+                // never be the PMK salt: keep looking at later frames.
+                return None;
             }
             return Some((bssid, ssid.to_vec()));
         }
@@ -820,6 +925,7 @@ mod tests {
             key_nonce: Some([0u8; 32]),
             key_mic: Some([0u8; 16]),
             mic_offset: 81,
+            fast_transition: false,
             eapol: Vec::new(),
         };
         assert!(cand(0x008A).is_message1());
@@ -844,5 +950,62 @@ mod tests {
         assert!(!unknown.is_message2());
         let reason = unknown.unsupported_reason().expect("reason named");
         assert!(reason.contains("descriptor type 1"), "{reason}");
+    }
+    #[test]
+    fn fast_transition_akm_is_named_unsupported() {
+        // M2 whose key data carries an RSN IE with FT-PSK AKM
+        // (00-0F-AC:4): descriptor version 3, but the PTK derivation is
+        // the 802.11r hierarchy, so it must be named, not NOT FOUND.
+        let a1 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
+        let a2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x04];
+        let mut payload = dot11_data_frame(&a1, &a2, &a1, false);
+        let mut body = Vec::new();
+        body.push(2); // RSN descriptor
+        body.extend_from_slice(&0x010Bu16.to_be_bytes()); // pairwise M2, version 3
+        body.extend_from_slice(&16u16.to_be_bytes());
+        body.extend_from_slice(&1u64.to_be_bytes()); // replay
+        body.extend_from_slice(&[0x22u8; 32]); // SNonce
+        body.extend_from_slice(&[0u8; 16]);
+        body.extend_from_slice(&[0u8; 8]);
+        body.extend_from_slice(&[0u8; 8]);
+        body.extend_from_slice(&[0x6Bu8; 16]); // MIC
+        // Key data: RSN IE, version 1, group CCMP, 1 pairwise CCMP,
+        // 1 AKM FT-PSK.
+        let rsn: [u8; 20] = [
+            1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 0, 0,
+        ];
+        body.extend_from_slice(&22u16.to_be_bytes()); // key data length
+        body.push(48); // RSN IE tag
+        body.push(20);
+        body.extend_from_slice(&rsn);
+        let mut eapol = vec![2u8, 3u8];
+        eapol.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        eapol.extend_from_slice(&body);
+        payload.extend_from_slice(&eapol);
+
+        let cand = extract_from_packet(105, &payload).expect("candidate extracted");
+        assert!(cand.fast_transition);
+        assert!(!cand.is_message2());
+        let reason = cand.unsupported_reason().expect("reason named");
+        assert!(reason.contains("802.11r"), "{reason}");
+    }
+
+    #[test]
+    fn overlong_beacon_ssid_is_ignored() {
+        // An SSID longer than 32 bytes is invalid and can never be the
+        // PMK salt; accepting it guarantees a misleading NOT FOUND.
+        let bssid = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
+        let mut frame = vec![0x80, 0x00, 0x00, 0x00];
+        frame.extend_from_slice(&[0xFFu8; 6]);
+        frame.extend_from_slice(&bssid);
+        frame.extend_from_slice(&bssid);
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame.extend_from_slice(&0u64.to_le_bytes());
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame.push(0);
+        frame.push(33);
+        frame.extend_from_slice(&[b'A'; 33]);
+        assert_eq!(extract_beacon_bssid_ssid(105, &frame), None);
     }
 }

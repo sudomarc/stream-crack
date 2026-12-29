@@ -119,7 +119,7 @@ impl StreamingExtractor {
             }
 
             // Check if this pair now has a complete handshake
-            if let Some(handshake) = self.try_assemble_handshake(pair)? {
+            if let Some(handshake) = self.try_assemble_handshake(pair, false)? {
                 return Ok(vec![handshake]);
             }
         }
@@ -132,7 +132,7 @@ impl StreamingExtractor {
         let mut out = Vec::new();
         let pairs: Vec<_> = self.pairs.keys().cloned().collect();
         for pair in pairs {
-            if let Some(handshake) = self.try_assemble_handshake(pair)? {
+            if let Some(handshake) = self.try_assemble_handshake(pair, true)? {
                 out.push(handshake);
             }
         }
@@ -207,6 +207,7 @@ impl StreamingExtractor {
     fn try_assemble_handshake(
         &mut self,
         pair: ([u8; 6], [u8; 6]),
+        allow_replay_mismatch: bool,
     ) -> Result<Option<Handshake>, crate::error::Error> {
         let state = match self.pairs.get(&pair) {
             Some(s) if s.candidates.len() >= 2 => s,
@@ -220,7 +221,12 @@ impl StreamingExtractor {
             .or_else(|| self.ssids.get(&pair.1).cloned())
             .unwrap_or_default();
         let candidates: Vec<_> = state.candidates.iter().cloned().collect();
-        let Some(handshake) = crate::capture::assemble_handshake(pair, &candidates, ssid) else {
+        let Some(handshake) = crate::capture::eapol::assemble_handshake_matching(
+            pair,
+            &candidates,
+            ssid,
+            allow_replay_mismatch,
+        ) else {
             return Ok(None);
         };
 
@@ -254,11 +260,20 @@ mod tests {
     }
 
     fn eapol_key_message(nonce: &[u8; 32], mic: &[u8; 16], key_info: u16) -> Vec<u8> {
+        eapol_key_message_replay(nonce, mic, key_info, 0)
+    }
+
+    fn eapol_key_message_replay(
+        nonce: &[u8; 32],
+        mic: &[u8; 16],
+        key_info: u16,
+        replay: u64,
+    ) -> Vec<u8> {
         let mut body = Vec::new();
         body.push(2);
         body.extend_from_slice(&key_info.to_be_bytes());
         body.extend_from_slice(&0u16.to_le_bytes());
-        body.extend_from_slice(&0u64.to_le_bytes());
+        body.extend_from_slice(&replay.to_be_bytes());
         body.extend_from_slice(nonce);
         body.extend_from_slice(&[0u8; 16]);
         body.extend_from_slice(&[0u8; 8]);
@@ -371,5 +386,58 @@ mod tests {
         }
         // Should only have 2 pairs (LRU evicted the first)
         assert_eq!(extractor.buffered(), 2);
+    }
+    #[test]
+    fn stale_m2_does_not_shadow_later_complete_pair() {
+        // M2 of an abandoned attempt (replay 1), then M1+M2 of a new
+        // attempt (replay 2). Pairing the stale M2 with the new M1 on
+        // replay mismatch would emit an unverifiable handshake and
+        // discard the pair before the real M2 arrives.
+        let bssid = [0x02, 0x00, 0x00, 0x00, 0x00, 0x03];
+        let sta = [0x02, 0x00, 0x00, 0x00, 0x00, 0x04];
+        let mut extractor = StreamingExtractor::new(ExtractorConfig::default());
+        let feed = |extractor: &mut StreamingExtractor, index: u64, msg: Vec<u8>| {
+            let mut payload = dot11_data_frame(&bssid, &sta, &bssid, false);
+            payload.extend_from_slice(&msg);
+            extractor
+                .feed(PacketRecord {
+                    index,
+                    timestamp: 0,
+                    caplen: payload.len() as u32,
+                    orig_len: payload.len() as u32,
+                    payload,
+                    link_type: 105,
+                })
+                .unwrap()
+        };
+        let stale_mic = [0xA1u8; 16];
+        let real_mic = [0xB2u8; 16];
+        assert!(
+            feed(
+                &mut extractor,
+                0,
+                eapol_key_message_replay(&[0x22; 32], &stale_mic, 0x010A, 1)
+            )
+            .is_empty()
+        );
+        assert!(
+            feed(
+                &mut extractor,
+                1,
+                eapol_key_message_replay(&[0x11; 32], &[0; 16], 0x008A, 2)
+            )
+            .is_empty()
+        );
+        let emitted = feed(
+            &mut extractor,
+            2,
+            eapol_key_message_replay(&[0x33; 32], &real_mic, 0x010A, 2),
+        );
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].m2.key_mic, real_mic);
+        assert_eq!(
+            emitted[0].a_nonce,
+            crate::domain::wpa2::Nonce::from_bytes([0x11; 32])
+        );
     }
 }
