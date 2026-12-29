@@ -8,7 +8,7 @@
 
 use std::io::{Read, Seek};
 
-use super::reader::{ByteOrder, PacketRecord, read_bounded};
+use super::reader::{ByteOrder, MAX_DIAGNOSTICS, PacketRecord, read_bounded};
 use crate::config::Limits;
 use crate::domain::Diagnostic;
 use crate::error::{Error, Result};
@@ -133,7 +133,7 @@ impl<R: Read + Seek> PcapStream<R> {
                 .saturating_add(u64::from(ts_frac))
         };
 
-        if incl_len > orig_len {
+        if incl_len > orig_len && self.diagnostics.len() < MAX_DIAGNOSTICS {
             self.diagnostics.push(Diagnostic {
                 offset: Some(self.read_bytes),
                 kind: crate::domain::DiagnosticKind::InconsistentLengths,

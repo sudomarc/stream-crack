@@ -4,13 +4,15 @@
 //!
 //! This release reads Section Header Blocks, Interface Description Blocks and
 //! Enhanced Packet Blocks; every other block type is skipped after its length
-//! is validated. All block-header integers are little-endian per the
-//! specification; the SHB byte-order magic selects the byte order of
-//! per-interface and per-packet fields.
+//! is validated. The SHB byte-order magic (0x1A2B3C4D) selects the byte order
+//! of every following field in the section, block headers included; a later
+//! SHB starts a new section (interface IDs restart) and may switch byte order.
+//! Retained diagnostics and interfaces are capped so a hostile file cannot
+//! grow memory without bound.
 
 use std::io::{Read, Seek};
 
-use super::reader::{ByteOrder, PacketRecord};
+use super::reader::{ByteOrder, MAX_DIAGNOSTICS, PacketRecord};
 use crate::config::Limits;
 use crate::domain::Diagnostic;
 use crate::error::{Error, Result};
@@ -20,6 +22,10 @@ const BLOCK_HEADER_LEN: usize = 8;
 const SHB: u32 = 0x0A0D0D0A;
 const IDB: u32 = 0x00000001;
 const EPB: u32 = 0x00000006;
+/// Byte-order magic stored at the start of every Section Header Block body.
+const BYTE_ORDER_MAGIC: u32 = 0x1A2B3C4D;
+/// Cap on retained interfaces per section (see module docs).
+const MAX_INTERFACES: usize = 1024;
 
 /// One interface advertised by a PCAPNG Interface Description Block.
 #[derive(Debug)]
@@ -52,8 +58,11 @@ impl<R: Read + Seek> PcapngStream<R> {
             limits.max_block_size as u32
         };
 
-        // A PCAPNG file must open with a Section Header Block.
-        let Some((block_type, _total, body)) = read_block_header(&mut inner, block_limit)? else {
+        // A PCAPNG file must open with a Section Header Block. Its byte
+        // order is unknown until the byte-order magic inside it is read.
+        let Some((block_type, _total, body, order)) =
+            read_block(&mut inner, block_limit, ByteOrder::LittleEndian)?
+        else {
             return Err(Error::MalformedCapture {
                 message: "empty PCAPNG file".to_string(),
             });
@@ -63,7 +72,7 @@ impl<R: Read + Seek> PcapngStream<R> {
                 message: "PCAPNG file does not start with a Section Header Block".to_string(),
             });
         }
-        let (order, _section_len) = parse_shb(&body)?;
+        parse_shb(&body, order)?;
 
         let read_bytes = BLOCK_HEADER_LEN as u64 + body.len() as u64;
 
@@ -82,8 +91,8 @@ impl<R: Read + Seek> PcapngStream<R> {
     /// Read the next packet record; `Ok(None)` at a clean end of file.
     pub(crate) fn next_packet(&mut self) -> Result<Option<PacketRecord>> {
         loop {
-            let Some((block_type, total, body)) =
-                read_block_header(&mut self.inner, self.block_limit)?
+            let Some((block_type, total, body, block_order)) =
+                read_block(&mut self.inner, self.block_limit, self.order)?
             else {
                 return Ok(None);
             };
@@ -91,27 +100,47 @@ impl<R: Read + Seek> PcapngStream<R> {
 
             match block_type {
                 SHB => {
-                    // Additional sections are not supported; skip the block.
-                    self.diagnostics.push(Diagnostic {
-                        offset: None,
-                        kind: crate::domain::DiagnosticKind::UnknownBlock { block_type },
-                        message: "second Section Header Block ignored".to_string(),
-                    });
+                    // A new section: byte order may change and interface
+                    // IDs restart, so previous interfaces no longer apply.
+                    parse_shb(&body, block_order)?;
+                    self.order = block_order;
+                    self.interfaces.clear();
                 }
                 IDB => {
-                    if let Some(iface) = parse_idb(&body, self.order) {
-                        self.interfaces.push(iface);
+                    if self.interfaces.len() >= MAX_INTERFACES {
+                        return Err(Error::LimitExceeded {
+                            message: format!(
+                                "PCAPNG section declares more than {MAX_INTERFACES} interfaces"
+                            ),
+                        });
+                    }
+                    match parse_idb(&body, self.order) {
+                        Some(iface) => self.interfaces.push(iface),
+                        None => {
+                            return Err(Error::MalformedCapture {
+                                message: format!(
+                                    "Interface Description Block body too small ({} bytes, need 12)",
+                                    body.len()
+                                ),
+                            });
+                        }
                     }
                 }
                 EPB => return self.parse_epb(&body),
                 other => {
-                    self.diagnostics.push(Diagnostic {
+                    self.push_diagnostic(Diagnostic {
                         offset: None,
                         kind: crate::domain::DiagnosticKind::UnknownBlock { block_type: other },
                         message: format!("skipped block type {other}"),
                     });
                 }
             }
+        }
+    }
+
+    fn push_diagnostic(&mut self, diagnostic: Diagnostic) {
+        if self.diagnostics.len() < MAX_DIAGNOSTICS {
+            self.diagnostics.push(diagnostic);
         }
     }
 
@@ -137,7 +166,7 @@ impl<R: Read + Seek> PcapngStream<R> {
             .map(|iface| iface.link_type)
             .unwrap_or(0);
         if link_type == 0 {
-            self.diagnostics.push(Diagnostic {
+            self.push_diagnostic(Diagnostic {
                 offset: None,
                 kind: crate::domain::DiagnosticKind::UnknownInterface { interface_id },
                 message: format!(
@@ -156,7 +185,10 @@ impl<R: Read + Seek> PcapngStream<R> {
                 .ok_or_else(|| Error::MalformedCapture {
                     message: "Enhanced Packet Block packet length overflow".to_string(),
                 })?;
-        if body.len() < payload_end + 4 {
+        if payload_end
+            .checked_add(4)
+            .is_none_or(|end| body.len() < end)
+        {
             return Err(Error::MalformedCapture {
                 message: format!(
                     "Enhanced Packet Block truncates packet payload (have {} bytes, need {})",
@@ -192,14 +224,20 @@ impl<R: Read + Seek> PcapngStream<R> {
     }
 }
 
-/// Read one block header plus its full body, validating `block_total_length`
+/// Read one block (header plus body), validating `block_total_length`
 /// (and the block-size limit) before any allocation.
 ///
-/// Block headers (type and total length) are always little-endian.
-fn read_block_header<R: Read + ?Sized>(
+/// Block fields use the current section byte order, except a Section
+/// Header Block: its type (0x0A0D0D0A) is byte-order palindromic and the
+/// byte-order magic right after the total length reveals the new
+/// section's order, which is how the total length itself must be read.
+/// Returns the block type, total length, body (including the trailing
+/// total-length copy), and the byte order the block was written in.
+fn read_block<R: Read + ?Sized>(
     inner: &mut R,
     block_limit: u32,
-) -> Result<Option<(u32, u64, Vec<u8>)>> {
+    section_order: ByteOrder,
+) -> Result<Option<(u32, u64, Vec<u8>, ByteOrder)>> {
     let mut header = [0u8; BLOCK_HEADER_LEN];
     let n = read_partial(inner, &mut header)?;
     match n {
@@ -212,11 +250,35 @@ fn read_block_header<R: Read + ?Sized>(
         _ => {}
     }
 
-    let block_type = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
-    let total = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as u64;
+    let is_shb = header[0..4] == SHB.to_le_bytes();
+    let mut prefix = Vec::new();
+    let order = if is_shb {
+        // Peek at the byte-order magic to learn this section's order
+        // before interpreting the total length that precedes it.
+        let mut magic = [0u8; 4];
+        read_full(inner, &mut magic, "PCAPNG byte-order magic")?;
+        prefix.extend_from_slice(&magic);
+        match magic {
+            bytes if bytes == BYTE_ORDER_MAGIC.to_le_bytes() => ByteOrder::LittleEndian,
+            bytes if bytes == BYTE_ORDER_MAGIC.to_be_bytes() => ByteOrder::BigEndian,
+            other => {
+                return Err(Error::HeaderValidation {
+                    message: format!(
+                        "unknown PCAPNG byte-order magic {:02X}{:02X}{:02X}{:02X}",
+                        other[0], other[1], other[2], other[3]
+                    ),
+                });
+            }
+        }
+    } else {
+        section_order
+    };
+
+    let block_type = read_u32(&header[0..4], order);
+    let total = u64::from(read_u32(&header[4..8], order));
 
     #[allow(clippy::manual_is_multiple_of)]
-    if total < BLOCK_HEADER_LEN as u64 || total % 4 != 0 {
+    if total < BLOCK_HEADER_LEN as u64 + 4 || total % 4 != 0 {
         return Err(Error::MalformedCapture {
             message: format!(
                 "invalid PCAPNG block total_length {total} for block type {block_type}"
@@ -234,27 +296,22 @@ fn read_block_header<R: Read + ?Sized>(
         });
     }
 
-    let body_len = total_u32
-        .checked_sub(BLOCK_HEADER_LEN as u32)
-        .ok_or_else(|| Error::MalformedCapture {
-            message: "PCAPNG block total_length underflow".to_string(),
-        })?;
-
-    let mut body = vec![0u8; body_len as usize];
-    read_full(inner, &mut body, "PCAPNG block body")?;
-
-    // Every block ends with a copy of block_total_length.
-    if body.len() < 4 {
+    let body_len = total_u32 - BLOCK_HEADER_LEN as u32;
+    if (body_len as usize) < prefix.len() {
         return Err(Error::MalformedCapture {
-            message: format!("PCAPNG block type {block_type} has no body"),
+            message: "PCAPNG Section Header Block too small for byte-order magic".to_string(),
         });
     }
-    let expected = u32::from_le_bytes([
-        body[body.len() - 4],
-        body[body.len() - 3],
-        body[body.len() - 2],
-        body[body.len() - 1],
-    ]);
+    let mut body = prefix;
+    body.resize(body_len as usize, 0);
+    read_full(
+        inner,
+        &mut body[if is_shb { 4 } else { 0 }..],
+        "PCAPNG block body",
+    )?;
+
+    // Every block ends with a copy of block_total_length, in section order.
+    let expected = read_u32(&body[body.len() - 4..], order);
     if expected != total_u32 {
         return Err(Error::MalformedCapture {
             message: format!(
@@ -263,48 +320,39 @@ fn read_block_header<R: Read + ?Sized>(
         });
     }
 
-    Ok(Some((block_type, total, body)))
+    Ok(Some((block_type, total, body, order)))
 }
 
-/// Parse the Section Header Block body.
-fn parse_shb(body: &[u8]) -> Result<(ByteOrder, u64)> {
-    if body.len() < 16 {
+/// Parse the Section Header Block body in its section byte order.
+fn parse_shb(body: &[u8], order: ByteOrder) -> Result<()> {
+    if body.len() < 20 {
         return Err(Error::MalformedCapture {
             message: format!(
-                "Section Header Block body too small ({} bytes, need 16)",
+                "Section Header Block body too small ({} bytes, need 20)",
                 body.len()
             ),
         });
     }
-    let byte_order_magic = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-    let order = match byte_order_magic {
-        0x01020304 => ByteOrder::LittleEndian,
-        0x04030201 => ByteOrder::BigEndian,
-        other => {
-            return Err(Error::HeaderValidation {
-                message: format!("unknown PCAPNG byte-order magic {other:08X}"),
-            });
-        }
-    };
-    let major = u16::from_le_bytes([body[4], body[5]]);
-    let minor = u16::from_le_bytes([body[6], body[7]]);
+    if read_u32(&body[0..4], order) != BYTE_ORDER_MAGIC {
+        return Err(Error::HeaderValidation {
+            message: "unknown PCAPNG byte-order magic".to_string(),
+        });
+    }
+    let major = read_u16(&body[4..6], order);
+    let minor = read_u16(&body[6..8], order);
     if (major, minor) != (1, 0) {
         return Err(Error::HeaderValidation {
             message: format!("unsupported PCAPNG version {major}.{minor}"),
         });
     }
-    let section_len = u64::from_le_bytes([
-        body[8], body[9], body[10], body[11], body[12], body[13], body[14], body[15],
-    ]);
-    // SHB options (bytes 16..) are recorded but not interpreted by this
-    // release; time resolution is reported as raw ticks.
-    let _ = section_len;
-    Ok((order, 0))
+    // Section length (bytes 8..16) and options (16..) are not interpreted;
+    // time resolution is reported as raw ticks.
+    Ok(())
 }
 
 /// Parse an Interface Description Block body.
 fn parse_idb(body: &[u8], order: ByteOrder) -> Option<Interface> {
-    if body.len() < 8 {
+    if body.len() < 12 {
         return None;
     }
     let link_type = read_u16(&body[0..2], order);
