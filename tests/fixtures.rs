@@ -196,10 +196,11 @@ pub fn pcapng(interface_link_type: u32, packets: &[(Vec<u8>, u32)]) -> Vec<u8> {
 
 /// Big-endian PCAPNG: SHB, one IDB, then one EPB. Every field, block
 /// headers included, is written in the section byte order.
+#[allow(dead_code)] // used by capture_parser, dead in this target
 pub fn pcapng_be(interface_link_type: u32, payload: &[u8]) -> Vec<u8> {
     fn block_be(block_type: u32, body: &[u8]) -> Vec<u8> {
         let mut body = body.to_vec();
-        while body.len() % 4 != 0 {
+        while !body.len().is_multiple_of(4) {
             body.push(0);
         }
         let total = (8 + body.len() + 4) as u32;

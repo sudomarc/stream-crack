@@ -224,6 +224,9 @@ impl<R: Read + Seek> PcapngStream<R> {
     }
 }
 
+/// One PCAPNG block: type, total length, body, section byte order.
+type Block = (u32, u64, Vec<u8>, ByteOrder);
+
 /// Read one block (header plus body), validating `block_total_length`
 /// (and the block-size limit) before any allocation.
 ///
@@ -237,7 +240,7 @@ fn read_block<R: Read + ?Sized>(
     inner: &mut R,
     block_limit: u32,
     section_order: ByteOrder,
-) -> Result<Option<(u32, u64, Vec<u8>, ByteOrder)>> {
+) -> Result<Option<Block>> {
     let mut header = [0u8; BLOCK_HEADER_LEN];
     let n = read_partial(inner, &mut header)?;
     match n {

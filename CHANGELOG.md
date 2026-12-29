@@ -3,6 +3,9 @@
 All notable changes to StreamCrack are documented here. The website changelog is published from the same release history.
 
 ## Unreleased
+- Fix PCAPNG reading of real captures: the SHB byte-order magic is 0x1A2B3C4D (the reader expected 0x01020304, rejecting real little-endian files and misreading big-endian block lengths). Both byte orders and later sections are now parsed, interface link types appear in inspection summaries, and retained diagnostics/interfaces are capped against hostile files.
+- Fix handshake pairing shadowing: a stale M2 from an abandoned attempt no longer pairs with the next attempt's M1 and discards the pair before the real M2 arrives; fast-transition (802.11r) AKMs are named as unsupported instead of NOT FOUND.
+- Fix legacy masks with more than 32 placeholders being rejected (length was counted in mask bytes, not positions); `??` is a literal question mark, and conflicting mode flags (`--tui`/`--crack`/`--output`) are explicit errors instead of being silently ignored.
 - Support key descriptor version 1 (WPA/TKIP, HMAC-MD5 MIC, descriptor type 254 or 2) and version 3 (PSK-SHA256, AES-128-CMAC MIC with KDF-SHA256 PTK derivation) handshakes in `--crack`; both previously reported NO USABLE HANDSHAKE even with the right password in the wordlist. Unsupported descriptor types/versions are now named explicitly in the result instead of failing silently.
 - Fix `--crack` taking at least one second even for a handful of candidates: the progress monitor now wakes promptly when the run finishes.
 - Recover the SSID from probe responses and from announcements that appear after the handshake; hidden (empty) SSIDs no longer block later announcements.
