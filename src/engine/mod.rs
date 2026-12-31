@@ -25,8 +25,10 @@ use crate::error::Error;
 
 mod checkpoint;
 pub use checkpoint::{
-    Checkpoint, CheckpointManager, CheckpointState, ExtractorCheckpointState, SourcePosition,
-    compute_config_hash,
+    CHECKPOINT_SCHEMA, CHECKPOINT_VERSION, CaptureIdentity, Checkpoint, CheckpointFile,
+    CheckpointLock, CheckpointPosition, CheckpointProgress, CheckpointRead, HandshakeProgress,
+    JobIdentity, LimitsAtWrite, MAX_CHECKPOINT_BYTES, SourceIdentity, SourceKind,
+    handshake_fingerprint, hash_file, sha256_hex, ssid_override_hash,
 };
 
 /// Result of a cracking run.
