@@ -47,6 +47,20 @@ fn is_valid_psk_candidate(candidate: &[u8]) -> bool {
     (8..=63).contains(&candidate.len()) && candidate.iter().all(|byte| (0x20..=0x7e).contains(byte))
 }
 
+/// Non-secret resume position of a candidate source (design #49, §4).
+///
+/// A position never encodes a candidate value: a wordlist position is a
+/// byte offset, and mask/charset positions are ordinals (counts of emitted
+/// candidates), never the odometer counters, which would literally spell
+/// the current candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidatePosition {
+    /// Wordlist: byte offset of the next unread line.
+    WordlistOffset(u64),
+    /// Mask or charset: number of candidates emitted so far.
+    Ordinal(u64),
+}
+
 /// One candidate password produced by a source.
 pub trait CandidateSource {
     /// Next candidate, or `Ok(None)` at end of source.
@@ -60,6 +74,24 @@ pub trait CandidateSource {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "candidate source cannot be rewound",
+        ))
+    }
+
+    /// Current non-secret resume position, or `None` when this source kind
+    /// cannot be resumed (stdin). The position is the next *unfetched*
+    /// candidate: seeking a fresh identical source to it continues the
+    /// exact same sequence.
+    fn position(&self) -> Option<CandidatePosition> {
+        None
+    }
+
+    /// Seek to a position previously reported by [`CandidateSource::position`]
+    /// on an identical source definition. Out-of-range positions and
+    /// positions of the wrong kind are explicit errors, never clamped.
+    fn seek_to(&mut self, _position: CandidatePosition) -> Result<(), io::Error> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "candidate source cannot be resumed",
         ))
     }
 }
@@ -386,6 +418,14 @@ impl CandidateSource for Box<dyn CandidateSource> {
     fn reset(&mut self) -> Result<(), io::Error> {
         (**self).reset()
     }
+
+    fn position(&self) -> Option<CandidatePosition> {
+        (**self).position()
+    }
+
+    fn seek_to(&mut self, position: CandidatePosition) -> Result<(), io::Error> {
+        (**self).seek_to(position)
+    }
 }
 
 /// Implement CandidateSource for Box<dyn BatchedCandidateSource> so it works
@@ -401,6 +441,14 @@ impl CandidateSource for Box<dyn BatchedCandidateSource> {
 
     fn reset(&mut self) -> Result<(), io::Error> {
         (**self).reset()
+    }
+
+    fn position(&self) -> Option<CandidatePosition> {
+        (**self).position()
+    }
+
+    fn seek_to(&mut self, position: CandidatePosition) -> Result<(), io::Error> {
+        (**self).seek_to(position)
     }
 }
 
@@ -809,6 +857,10 @@ pub struct WordlistSource {
     /// Remaining hint for progress display.
     remaining_hint: u64,
     hit_end: bool,
+    /// Byte offset of the next unread line, counting every consumed byte
+    /// including skipped blank/overlong lines (design #49, §4).
+    byte_offset: u64,
+    file_len: u64,
 }
 
 const MAX_PASSWORD_LEN: usize = 63;
@@ -818,7 +870,10 @@ const WORKER_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Read one candidate line while retaining at most 64 bytes, even when the
 /// input contains an attacker-controlled line with no newline delimiter.
-fn read_candidate_line<R: BufRead>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
+/// Returns the candidate (if any) and the total bytes consumed, including
+/// skipped blank/overlong lines, so callers can track a resume offset.
+fn read_candidate_line<R: BufRead>(reader: &mut R) -> io::Result<(Option<Vec<u8>>, u64)> {
+    let mut total_consumed: u64 = 0;
     loop {
         let mut line = Vec::with_capacity(MAX_PASSWORD_LEN + 1);
         let mut too_long = false;
@@ -845,13 +900,14 @@ fn read_candidate_line<R: BufRead>(reader: &mut R) -> io::Result<Option<Vec<u8>>
             }
 
             reader.consume(consumed);
+            total_consumed = total_consumed.saturating_add(consumed as u64);
             if newline.is_some() {
                 break;
             }
         }
 
         if !saw_bytes && line.is_empty() {
-            return Ok(None);
+            return Ok((None, total_consumed));
         }
         if too_long {
             continue;
@@ -862,7 +918,7 @@ fn read_candidate_line<R: BufRead>(reader: &mut R) -> io::Result<Option<Vec<u8>>
         if line.is_empty() || line.len() > MAX_PASSWORD_LEN {
             continue;
         }
-        return Ok(Some(line));
+        return Ok((Some(line), total_consumed));
     }
 }
 
@@ -878,6 +934,8 @@ impl WordlistSource {
             reader: io::BufReader::new(file),
             remaining_hint,
             hit_end: false,
+            byte_offset: 0,
+            file_len: meta.len(),
         })
     }
 }
@@ -887,7 +945,9 @@ impl CandidateSource for WordlistSource {
         if self.hit_end {
             return Ok(None);
         }
-        match read_candidate_line(&mut self.reader)? {
+        let (candidate, consumed) = read_candidate_line(&mut self.reader)?;
+        self.byte_offset = self.byte_offset.saturating_add(consumed).min(self.file_len);
+        match candidate {
             Some(candidate) => {
                 self.remaining_hint = self.remaining_hint.saturating_sub(1);
                 Ok(Some(candidate))
@@ -904,10 +964,35 @@ impl CandidateSource for WordlistSource {
     }
 
     fn reset(&mut self) -> Result<(), io::Error> {
-        self.reader.seek(SeekFrom::Start(0))?;
-        self.hit_end = false;
-        let len = self.reader.get_ref().metadata()?.len();
-        self.remaining_hint = (len.saturating_add(15) / 16).min(u64::MAX / 2);
+        self.seek_to(CandidatePosition::WordlistOffset(0))
+    }
+
+    fn position(&self) -> Option<CandidatePosition> {
+        Some(CandidatePosition::WordlistOffset(self.byte_offset))
+    }
+
+    fn seek_to(&mut self, position: CandidatePosition) -> Result<(), io::Error> {
+        let CandidatePosition::WordlistOffset(offset) = position else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "wordlist source requires a byte-offset position",
+            ));
+        };
+        self.file_len = self.reader.get_ref().metadata()?.len();
+        if offset > self.file_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "wordlist offset {offset} exceeds file size {}",
+                    self.file_len
+                ),
+            ));
+        }
+        self.reader.seek(SeekFrom::Start(offset))?;
+        self.byte_offset = offset;
+        self.hit_end = offset >= self.file_len;
+        let remaining_bytes = self.file_len - offset;
+        self.remaining_hint = (remaining_bytes.saturating_add(15) / 16).min(u64::MAX / 2);
         Ok(())
     }
 }
@@ -964,7 +1049,7 @@ impl CandidateSource for StdinSource {
         if self.hit_end {
             return Ok(None);
         }
-        match read_candidate_line(&mut self.stdin.lock())? {
+        match read_candidate_line(&mut self.stdin.lock())?.0 {
             Some(candidate) => Ok(Some(candidate)),
             None => {
                 self.hit_end = true;
@@ -1125,6 +1210,38 @@ impl CandidateSource for MaskSource {
         self.emitted = 0;
         Ok(())
     }
+
+    fn position(&self) -> Option<CandidatePosition> {
+        Some(CandidatePosition::Ordinal(self.emitted))
+    }
+
+    fn seek_to(&mut self, position: CandidatePosition) -> Result<(), io::Error> {
+        let CandidatePosition::Ordinal(ordinal) = position else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "mask source requires an ordinal position",
+            ));
+        };
+        let limit = self.total.min(self.max_total);
+        if ordinal > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("mask ordinal {ordinal} exceeds source limit {limit}"),
+            ));
+        }
+        // Mixed-radix decomposition, rightmost position fastest, matching
+        // the odometer order of `next`. Counters are recomputed from the
+        // ordinal; they are never stored (they would spell the candidate).
+        let mut remainder = ordinal;
+        for pos in (0..self.charsets.len()).rev() {
+            let radix = self.charsets[pos].len() as u64;
+            self.counters[pos] = remainder % radix;
+            remainder /= radix;
+        }
+        self.emitted = ordinal;
+        self.done = ordinal >= self.total && !self.total_saturated;
+        Ok(())
+    }
 }
 
 impl BatchedCandidateSource for MaskSource {
@@ -1228,11 +1345,10 @@ mod tests {
         let oversized = "x".repeat(1024 * 1024);
         let input = format!("{oversized}\nvalidpass\n");
         let mut reader = io::BufReader::new(input.as_bytes());
-        assert_eq!(
-            read_candidate_line(&mut reader).unwrap(),
-            Some(b"validpass".to_vec())
-        );
-        assert_eq!(read_candidate_line(&mut reader).unwrap(), None);
+        let (candidate, consumed) = read_candidate_line(&mut reader).unwrap();
+        assert_eq!(candidate, Some(b"validpass".to_vec()));
+        assert_eq!(consumed, input.len() as u64);
+        assert_eq!(read_candidate_line(&mut reader).unwrap(), (None, 0));
     }
 
     #[test]
@@ -1373,6 +1489,84 @@ mod tests {
             CrackOutcome::Aborted { tested } => assert_eq!(tested, 1),
             other => panic!("expected aborted, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn wordlist_position_seek_resumes_exact_sequence() {
+        // Synthetic wordlist: blanks, an overlong line, CRLF, and no
+        // trailing newline on the last line.
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("wl-position-{}.txt", std::process::id()));
+        let content = format!(
+            "\nfirst-pass\r\n{}\nsecond-pass\n\nthird-pass",
+            "x".repeat(100)
+        );
+        std::fs::write(&path, &content).unwrap();
+
+        let mut source = WordlistSource::open(path.clone()).unwrap();
+        assert_eq!(
+            source.position(),
+            Some(CandidatePosition::WordlistOffset(0))
+        );
+        assert_eq!(source.next().unwrap().unwrap(), b"first-pass".to_vec());
+        let position = source.position().unwrap();
+        let rest: Vec<_> = std::iter::from_fn(|| source.next().unwrap()).collect();
+        assert_eq!(rest, vec![b"second-pass".to_vec(), b"third-pass".to_vec()]);
+        assert_eq!(
+            source.position(),
+            Some(CandidatePosition::WordlistOffset(content.len() as u64))
+        );
+
+        let mut resumed = WordlistSource::open(path.clone()).unwrap();
+        resumed.seek_to(position).unwrap();
+        let resumed_rest: Vec<_> = std::iter::from_fn(|| resumed.next().unwrap()).collect();
+        assert_eq!(resumed_rest, rest);
+
+        // Seeking to the exact end is exhausted; beyond it is an error.
+        resumed
+            .seek_to(CandidatePosition::WordlistOffset(content.len() as u64))
+            .unwrap();
+        assert!(resumed.next().unwrap().is_none());
+        assert!(
+            resumed
+                .seek_to(CandidatePosition::WordlistOffset(content.len() as u64 + 1))
+                .is_err()
+        );
+        // Wrong position kind is an error, never a clamp.
+        assert!(resumed.seek_to(CandidatePosition::Ordinal(0)).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mask_position_seek_resumes_exact_sequence() {
+        let mut source = MaskSource::new("?d?d?d?d?d?d?d?d", 100_000_000).unwrap();
+        for _ in 0..123 {
+            source.next().unwrap().unwrap();
+        }
+        assert_eq!(source.position(), Some(CandidatePosition::Ordinal(123)));
+        let expected: Vec<_> = (0..10).map(|_| source.next().unwrap().unwrap()).collect();
+        assert_eq!(expected[0], b"00000123".to_vec());
+
+        let mut resumed = MaskSource::new("?d?d?d?d?d?d?d?d", 100_000_000).unwrap();
+        resumed.seek_to(CandidatePosition::Ordinal(123)).unwrap();
+        let got: Vec<_> = (0..10).map(|_| resumed.next().unwrap().unwrap()).collect();
+        assert_eq!(got, expected);
+
+        // Backward seek, exact end, beyond end, wrong kind.
+        resumed.seek_to(CandidatePosition::Ordinal(0)).unwrap();
+        assert_eq!(resumed.next().unwrap().unwrap(), b"00000000".to_vec());
+        let mut small = MaskSource::new("?d?d", 100).unwrap();
+        small.seek_to(CandidatePosition::Ordinal(100)).unwrap();
+        assert!(small.next().unwrap().is_none());
+        assert!(small.seek_to(CandidatePosition::Ordinal(101)).is_err());
+        assert!(small.seek_to(CandidatePosition::WordlistOffset(0)).is_err());
+    }
+
+    #[test]
+    fn stdin_source_has_no_resume_position() {
+        let mut source = StdinSource::new();
+        assert_eq!(source.position(), None);
+        assert!(source.seek_to(CandidatePosition::Ordinal(0)).is_err());
     }
 
     #[test]
