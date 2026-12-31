@@ -8,6 +8,7 @@
 //! and authorized-use boundaries.
 
 pub mod app;
+pub mod assist;
 pub mod capture;
 #[path = "engine/charset.rs"]
 pub mod charset;

@@ -32,10 +32,21 @@ cmac = "0.7"
 sha2 = "0.10"
 hex = "0.4"
 
+# Optional backend assist (design #74, decision D1): enabled in
+# release builds, removable at build time with --no-default-features.
+# Without it the tool is fully offline, exactly as before.
+# ureq: HTTPS client for the NIM endpoint. keyring: OS key storage
+# (0600 file fallback). rpassword: no-echo key entry at first startup.
+ureq = { version = "3", features = ["json"], optional = true }
+keyring = { version = "3", optional = true }
+rpassword = { version = "7", optional = true }
+
 [dev-dependencies]
 libfuzzer-sys = "0.4"
 
 [features]
+default = ["assist"]
+assist = ["dep:ureq", "dep:keyring", "dep:rpassword"]
 fuzz = ["arbitrary", "libfuzzer-sys"]
 
 [profile.release]

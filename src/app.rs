@@ -31,8 +31,150 @@ use crate::engine::{
 use crate::error::{Error, Result};
 use crate::tui;
 
+/// Saved-key actions and first-startup prompt (design #74 §5).
+/// Without the `assist` feature this is all a no-op and the tool is
+/// fully offline, exactly as before.
+#[cfg(feature = "assist")]
+mod assist_app {
+    use std::io::{BufRead, IsTerminal, Write};
+    use std::process::ExitCode;
+
+    use crate::assist::{
+        Assist, AssistFailure, DiagnosisRequest, FileKeyStore, KEY_ENTRY_SENTENCE, KeyDecision,
+        KeyStore, KeyringKeyStore, NimTransport, ensure_key,
+    };
+
+    pub type Facade = Assist<NimTransport>;
+
+    fn store() -> Option<KeyringKeyStore> {
+        FileKeyStore::default_location().map(KeyringKeyStore::new)
+    }
+
+    fn interactive() -> bool {
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    }
+
+    fn ask_choice() -> Option<u8> {
+        println!("{KEY_ENTRY_SENTENCE}");
+        println!("1) Entrer une clé  2) Continuer sans  3) Quitter");
+        print!("Choix (1-3) : ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line).ok()?;
+        line.trim().parse().ok()
+    }
+
+    fn ask_key() -> Option<String> {
+        rpassword::prompt_password("Clé d'accès (entrée vide pour continuer sans) : ").ok()
+    }
+
+    /// `--replace-saved-key` / `--remove-saved-key`: plain settings
+    /// actions, no labelling (design §5).
+    pub fn saved_key_action(replace: bool) -> ExitCode {
+        let Some(store) = store() else {
+            eprintln!("error: no configuration directory available");
+            return ExitCode::FAILURE;
+        };
+        if !replace {
+            return match store.delete_key().and_then(|()| store.clear_declined()) {
+                Ok(()) => {
+                    println!("Clé supprimée. Tout fonctionne comme avant.");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        if !interactive() {
+            eprintln!("error: replacing the saved key needs an interactive terminal");
+            return ExitCode::FAILURE;
+        }
+        println!("{KEY_ENTRY_SENTENCE}");
+        match ask_key().and_then(crate::assist::ApiKey::new) {
+            Some(key) => match store.save_key(&key) {
+                Ok(()) => {
+                    println!("Clé enregistrée.");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            },
+            None => {
+                println!("Aucune clé enregistrée. Tout fonctionne comme avant.");
+                ExitCode::SUCCESS
+            }
+        }
+    }
+
+    /// First-startup lifecycle. `allow_prompt` is false for
+    /// `--output` runs, which never prompt and never call out.
+    /// Returns `None` when the user chose to quit.
+    pub fn prepare(allow_prompt: bool) -> Option<Option<Facade>> {
+        let store = store()?;
+        let decision = ensure_key(
+            &store,
+            allow_prompt && interactive(),
+            &mut ask_choice,
+            &mut ask_key,
+        );
+        match decision {
+            KeyDecision::Quit => None,
+            KeyDecision::Without => Some(None),
+            KeyDecision::Available => {
+                let key = store.load_key().ok().flatten();
+                Some(key.map(|key| Assist::new(NimTransport::new(), Some(key))))
+            }
+        }
+    }
+
+    /// Use 9: print a plain-language explanation when one is
+    /// available; print nothing extra otherwise.
+    pub fn explain(facade: &mut Option<Facade>, request: &DiagnosisRequest) {
+        let Some(facade) = facade.as_mut() else {
+            return;
+        };
+        match facade.diagnose(request) {
+            Ok(text) => println!("Explication : {text}"),
+            Err(AssistFailure::KeyRefused) => {
+                println!(
+                    "La clé enregistrée a été refusée. Tu peux la remplacer avec --replace-saved-key, ou continuer sans."
+                );
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+#[cfg(not(feature = "assist"))]
+mod assist_app {
+    use std::process::ExitCode;
+
+    pub struct Facade;
+
+    pub fn saved_key_action(_replace: bool) -> ExitCode {
+        eprintln!("error: this build has no saved-key support");
+        ExitCode::FAILURE
+    }
+
+    pub fn prepare(_allow_prompt: bool) -> Option<Option<Facade>> {
+        Some(None)
+    }
+
+    pub fn explain(_facade: &mut Option<Facade>, _request: &crate::assist::DiagnosisRequest) {}
+}
+
 /// Run the application from a parsed `Cli`.
 pub fn run(cli: Cli) -> ExitCode {
+    if cli.replace_saved_key {
+        return assist_app::saved_key_action(true);
+    }
+    if cli.remove_saved_key {
+        return assist_app::saved_key_action(false);
+    }
     let want_tui = cli.tui;
     let want_crack = cli.crack;
     let wordlist = cli.wordlist.clone();
@@ -51,6 +193,13 @@ pub fn run(cli: Cli) -> ExitCode {
         eprintln!("configuration error: {err}");
         return ExitCode::FAILURE;
     }
+
+    // First startup may ask for a key once, before any job. Report
+    // export (--output) never prompts and never calls out.
+    let mut facade = match assist_app::prepare(config.output.is_none()) {
+        Some(facade) => facade,
+        None => return ExitCode::SUCCESS,
+    };
 
     if want_crack {
         return match run_crack(
@@ -83,6 +232,10 @@ pub fn run(cli: Cli) -> ExitCode {
                     ExitCode::FAILURE
                 }
                 PipelineOutcome::NoHandshake { reason } => {
+                    assist_app::explain(
+                        &mut facade,
+                        &crate::assist::DiagnosisRequest::no_usable_handshake(),
+                    );
                     match reason {
                         Some(reason) => println!(
                             "RESULT: NO USABLE HANDSHAKE — {reason}; no candidates were tested"
@@ -139,6 +292,11 @@ pub fn run(cli: Cli) -> ExitCode {
                 }
             } else {
                 print!("{summary}");
+                if !summary.diagnostics.is_empty() || summary.packet_count == 0 {
+                    let request =
+                        crate::assist::DiagnosisRequest::from_summary(&summary, "unknown");
+                    assist_app::explain(&mut facade, &request);
+                }
             }
             ExitCode::SUCCESS
         }
