@@ -669,70 +669,98 @@ fn extractor_pair_limit_enforced_in_pipeline() {
 #[test]
 fn checkpoint_resume_integration() {
     use streamcrack::engine::{
-        Checkpoint, CheckpointManager, CheckpointState, ExtractorCheckpointState, SourcePosition,
-        compute_config_hash,
+        CaptureIdentity, Checkpoint, CheckpointFile, CheckpointPosition, CheckpointProgress,
+        CheckpointRead, HandshakeProgress, JobIdentity, LimitsAtWrite, SourceIdentity, SourceKind,
+        handshake_fingerprint, hash_file,
     };
 
     let dir = env::temp_dir().join(format!("checkpoint-int-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
-    let capture = handshake_capture(105);
-    let path = write_fixture("pcap", &capture);
-    let capture_path = path.clone();
+    // Synthetic capture and wordlist fixtures only.
+    let capture_path = write_fixture("pcap", &handshake_capture(105));
+    let wordlist_path = dir.join("synthetic-wordlist.txt");
+    std::fs::write(&wordlist_path, b"synthetic-one\nsynthetic-two\n").unwrap();
 
-    let manager = CheckpointManager::new(dir.clone()).unwrap();
-
-    // Create a config hash
-    let extractor_config = ExtractorConfig::default();
-    let config_hash = compute_config_hash(1000, 256, &extractor_config);
-
-    // Create a checkpoint at offset 5
-    let meta = std::fs::metadata(&capture_path).unwrap();
-    let mtime = meta
-        .modified()
-        .unwrap()
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-
-    let checkpoint = Checkpoint {
-        version: 1,
-        schema: "streamcrack-checkpoint-v1".to_string(),
-        capture_path: capture_path.clone(),
-        capture_mtime: mtime,
-        capture_size: meta.len(),
-        config_hash: config_hash.clone(),
-        state: CheckpointState {
-            handshake_index: 0,
-            candidates_tested: 5,
-            source_position: SourcePosition::Wordlist { offset: 5 },
-            extractor_state: ExtractorCheckpointState {
-                pair_count: 1,
-                emitted_count: 1,
-                last_record_index: 1,
-            },
+    let (capture_size, capture_sha256) = hash_file(&capture_path).unwrap();
+    let (wordlist_size, wordlist_sha256) = hash_file(&wordlist_path).unwrap();
+    let identity = JobIdentity {
+        capture: CaptureIdentity {
+            size_bytes: capture_size,
+            sha256: capture_sha256,
         },
+        source: SourceIdentity {
+            kind: SourceKind::Wordlist,
+            definition_sha256: wordlist_sha256,
+            size_bytes: wordlist_size,
+        },
+        ssid_override_sha256: None,
+        handshakes_total: 1,
+        handshakes_fingerprint_sha256: handshake_fingerprint([(2u8, b"synthetic-mic".as_slice())]),
+        source_exact_total: None,
     };
 
-    manager.write(&checkpoint).unwrap();
+    let file = CheckpointFile::new(dir.join("job.checkpoint.json"));
+    let mut checkpoint = Checkpoint {
+        version: 2,
+        schema: "streamcrack-checkpoint-v2".to_string(),
+        created_unix_ms: 0,
+        updated_unix_ms: 0,
+        capture: identity.capture.clone(),
+        source: identity.source.clone(),
+        ssid_override_sha256: None,
+        handshakes: HandshakeProgress {
+            total: 1,
+            fingerprint_sha256: identity.handshakes_fingerprint_sha256.clone(),
+            completed: 0,
+            current_index: 0,
+        },
+        progress: CheckpointProgress {
+            candidates_tested_total: 5,
+            candidates_tested_current_handshake: 5,
+            source_position: CheckpointPosition::WordlistOffset { offset: 5 },
+        },
+        limits_at_write: LimitsAtWrite {
+            max_candidates: 10_000_000,
+            max_memory_bytes: 268_435_456,
+        },
+        payload_sha256: String::new(),
+    };
+    file.write(&mut checkpoint).unwrap();
 
-    // Read it back
-    let read = manager.read(&capture_path, &config_hash).unwrap().unwrap();
-    assert_eq!(read.state.candidates_tested, 5);
+    match file.read(&identity) {
+        CheckpointRead::Valid(read) => {
+            assert_eq!(read.progress.candidates_tested_total, 5);
+            assert_eq!(
+                read.progress.source_position,
+                CheckpointPosition::WordlistOffset { offset: 5 }
+            );
+        }
+        other => panic!("expected Valid, got {other:?}"),
+    }
+
+    // A different source definition is Incompatible, file untouched.
+    let mut wrong = identity.clone();
+    wrong.source.definition_sha256 = streamcrack::engine::sha256_hex(b"other synthetic wordlist");
     assert!(matches!(
-        read.state.source_position,
-        SourcePosition::Wordlist { offset: 5 }
+        file.read(&wrong),
+        CheckpointRead::Incompatible { .. }
     ));
+    assert!(file.path().exists());
 
-    // Different config hash should reject
-    let read2 = manager.read(&capture_path, "wrong-hash").unwrap();
-    assert!(read2.is_none());
-
-    // Modified capture should reject
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // A modified capture no longer matches the stored identity.
     std::fs::write(&capture_path, b"modified").unwrap();
-    let read3 = manager.read(&capture_path, &config_hash).unwrap();
-    assert!(read3.is_none());
+    let (size, sha256) = hash_file(&capture_path).unwrap();
+    let mut changed = identity.clone();
+    changed.capture = CaptureIdentity {
+        size_bytes: size,
+        sha256,
+    };
+    assert!(matches!(
+        file.read(&changed),
+        CheckpointRead::Incompatible { .. }
+    ));
+    assert!(file.path().exists());
 }
 
 #[test]
