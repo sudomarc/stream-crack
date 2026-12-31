@@ -36,5 +36,21 @@ Check limits before allocation. Bound file size, block size, packet
 size, record count, and retained metadata (`--max-file-size`,
 `--max-memory`). Prefer streaming over loading entire captures.
 
+## Checkpoint files
+
+`--checkpoint <FILE>` writes a schema-v2 JSON checkpoint
+(`streamcrack-checkpoint-v2`, 64 KiB read cap, mode `0600` on Unix,
+atomic temp-file + fsync + rename, advisory `.lock` file). It contains
+non-secret state only: candidate counters, the next source position
+(wordlist byte offset, or mask/charset ordinal — never odometer counters,
+which would encode the current candidate), sizes, timestamps, and
+SHA-256 hashes identifying the capture, candidate-source definition,
+`--ssid` override, and ordered handshake set, plus a payload integrity
+hash. No candidates, recovered passwords, keys, nonces, MICs, SSIDs,
+MAC addresses, packet payloads, or filesystem paths are stored. Readers
+accept exactly schema version 2; corruption is quarantined to
+`<FILE>.corrupt-<unix_ms>` and identity mismatches are named errors that
+leave the file untouched.
+
 ## Fixtures
 Commit only synthetic or explicitly redistributable files. Never commit private user captures.

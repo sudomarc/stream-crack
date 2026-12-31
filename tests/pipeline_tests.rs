@@ -695,8 +695,11 @@ fn checkpoint_resume_integration() {
             size_bytes: wordlist_size,
         },
         ssid_override_sha256: None,
-        handshakes_total: 1,
-        handshakes_fingerprint_sha256: handshake_fingerprint([(2u8, b"synthetic-mic".as_slice())]),
+        handshakes_total: Some(1),
+        handshakes_fingerprint_sha256: Some(handshake_fingerprint([(
+            2u8,
+            b"synthetic-mic".as_slice(),
+        )])),
         source_exact_total: None,
     };
 
@@ -711,7 +714,7 @@ fn checkpoint_resume_integration() {
         ssid_override_sha256: None,
         handshakes: HandshakeProgress {
             total: 1,
-            fingerprint_sha256: identity.handshakes_fingerprint_sha256.clone(),
+            fingerprint_sha256: identity.handshakes_fingerprint_sha256.clone().unwrap(),
             completed: 0,
             current_index: 0,
         },

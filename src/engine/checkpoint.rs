@@ -5,9 +5,9 @@
 //! a recovered password, keys, nonces, MICs, SSIDs, MAC addresses, packet
 //! payloads, or filesystem paths.
 //!
-//! This module is the format and file layer only. Engine wiring is slice 3
-//! of the design and the CLI flags are slice 4; nothing here is reachable
-//! from `--crack` yet.
+//! This module is the format and file layer only. The engine emits
+//! snapshots (slice 3) and the CLI/app layer owns the file lifecycle
+//! (slice 4: `--checkpoint`/`--resume`/`--fresh`).
 //!
 //! Schema v1 was never wired to a user-visible run, so v2 replaces it
 //! outright (decision D5): a v1 file reads as
@@ -212,10 +212,13 @@ pub struct JobIdentity {
     pub source: SourceIdentity,
     /// Expected `--ssid` override hash (`None` = no override).
     pub ssid_override_sha256: Option<String>,
-    /// Expected retained handshake count.
-    pub handshakes_total: u64,
-    /// Expected handshake-set fingerprint.
-    pub handshakes_fingerprint_sha256: String,
+    /// Expected retained handshake count, when known. The CLI reads a
+    /// checkpoint before extraction, so it passes `None` here and the
+    /// engine validates the stored total/fingerprint against the freshly
+    /// extracted set before any candidate is tested.
+    pub handshakes_total: Option<u64>,
+    /// Expected handshake-set fingerprint, when known (see above).
+    pub handshakes_fingerprint_sha256: Option<String>,
     /// Exact mask/charset space size when known, bounding the ordinal.
     pub source_exact_total: Option<u64>,
 }
@@ -445,13 +448,17 @@ impl Checkpoint {
                 },
             );
         }
-        if self.handshakes.total != expected.handshakes_total {
+        if let Some(total) = expected.handshakes_total
+            && self.handshakes.total != total
+        {
             return Err(format!(
-                "handshake count differs (checkpoint {}, current {})",
-                self.handshakes.total, expected.handshakes_total
+                "handshake count differs (checkpoint {}, current {total})",
+                self.handshakes.total
             ));
         }
-        if self.handshakes.fingerprint_sha256 != expected.handshakes_fingerprint_sha256 {
+        if let Some(fingerprint) = &expected.handshakes_fingerprint_sha256
+            && &self.handshakes.fingerprint_sha256 != fingerprint
+        {
             return Err("handshake set differs (fingerprint mismatch)".to_string());
         }
         Ok(())
@@ -729,11 +736,11 @@ mod tests {
                 size_bytes: 1000,
             },
             ssid_override_sha256: None,
-            handshakes_total: 2,
-            handshakes_fingerprint_sha256: handshake_fingerprint([(
+            handshakes_total: Some(2),
+            handshakes_fingerprint_sha256: Some(handshake_fingerprint([(
                 2u8,
                 b"synthetic-mic".as_slice(),
-            )]),
+            )])),
             source_exact_total: None,
         }
     }
@@ -748,8 +755,8 @@ mod tests {
             source: identity.source.clone(),
             ssid_override_sha256: identity.ssid_override_sha256.clone(),
             handshakes: HandshakeProgress {
-                total: identity.handshakes_total,
-                fingerprint_sha256: identity.handshakes_fingerprint_sha256.clone(),
+                total: identity.handshakes_total.unwrap(),
+                fingerprint_sha256: identity.handshakes_fingerprint_sha256.clone().unwrap(),
                 completed: 1,
                 current_index: 1,
             },
@@ -971,12 +978,12 @@ mod tests {
         cases.push((changed, "--ssid"));
 
         let mut changed = identity.clone();
-        changed.handshakes_total = 3;
+        changed.handshakes_total = Some(3);
         cases.push((changed, "handshake count"));
 
         let mut changed = identity.clone();
         changed.handshakes_fingerprint_sha256 =
-            handshake_fingerprint([(2u8, b"other-mic".as_slice())]);
+            Some(handshake_fingerprint([(2u8, b"other-mic".as_slice())]));
         cases.push((changed, "handshake set"));
 
         for (expected, needle) in cases {

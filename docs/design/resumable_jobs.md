@@ -1,8 +1,7 @@
 # Resumable Jobs, Progress, and Cancellation — Design (#49)
 
-Status: **design for review**. No behavior changes in this document's PR.
-Implementation follows in slices (see §10) once the open decisions in §11
-are settled.
+Status: **implemented** in slices 1-4 (see §10); decisions D1-D5 in §11
+were approved as recommended. This document remains the design record.
 
 ## 1. Where we start (verified on `main` f6de5cc)
 
