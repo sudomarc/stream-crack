@@ -112,6 +112,7 @@ docs/FORMATS.md.
 - Supported formats: docs/FORMATS.md
 - Threat model: docs/THREAT_MODEL.md
 - Resumable jobs design (#49): docs/design/resumable_jobs.md
+- Backend assist design (#74): docs/design/ai_assist.md
 - Testing strategy: docs/TESTING.md
 - Contributing: CONTRIBUTING.md
 - Security: SECURITY.md
