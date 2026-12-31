@@ -36,7 +36,7 @@ pub use domain::{
     FrameMetadata, classify_link_type, link_type_name,
 };
 pub use engine::{
-    CandidatePosition, CandidateSource, CrackConfig, CrackEngine, CrackOutcome, MaskSource,
-    StdinSource, WordlistSource,
+    CandidatePosition, CandidateSource, CrackConfig, CrackEngine, CrackOutcome, JobControl,
+    JobSnapshot, MaskSource, ProgressPhase, ResumeState, StdinSource, WordlistSource,
 };
 pub use error::{Error, Result};

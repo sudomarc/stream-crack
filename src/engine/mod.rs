@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::capture::reader::CaptureReader;
 use crate::capture::{ExtractorConfig, StreamingExtractor};
@@ -465,19 +466,151 @@ impl BatchedCandidateSource for Box<dyn BatchedCandidateSource> {
     }
 }
 
+/// Pipeline phase reported in [`Progress`] (design #49, §8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressPhase {
+    /// Scanning the capture for handshakes; `records_read` is exact.
+    Extracting {
+        /// Capture records consumed so far.
+        records_read: u64,
+    },
+    /// Verifying candidates against the extracted handshakes.
+    Testing,
+}
+
 /// Progress information reported during pipeline execution.
+///
+/// All counts are exact and never carry candidate values (design #49, §8).
 #[derive(Debug, Clone)]
 pub struct Progress {
-    /// Total candidates tested so far.
+    /// Current phase.
+    pub phase: ProgressPhase,
+    /// Total candidates tested so far, including prior resumes.
     pub candidates_tested: u64,
+    /// Same total as `candidates_tested`, named for the job model.
+    pub candidates_tested_total: u64,
+    /// Candidates tested by this invocation only.
+    pub candidates_tested_this_run: u64,
+    /// Exact candidate-space size when known (mask/charset), else `None`.
+    pub exact_total: Option<u64>,
     /// Number of verification batches completed.
     pub batches_completed: u64,
     /// Number of handshakes ready for testing.
     pub handshakes_ready: usize,
+    /// Total handshakes retained by extraction.
+    pub handshakes_total: usize,
+    /// Handshakes fully exhausted before the current one.
+    pub handshakes_completed: usize,
     /// Index of current handshake being tested (0-based).
     pub current_handshake: usize,
+    /// Durable tested count: the last snapshot handed to the checkpoint
+    /// sink. A crash repeats at most
+    /// `candidates_tested_total - checkpointed_tested` candidates.
+    pub checkpointed_tested: u64,
     /// Estimated memory usage in bytes.
     pub estimated_memory: usize,
+}
+
+/// Non-secret job state emitted at chunk boundaries (design #49, §6).
+///
+/// Plain data only: counters, the next unfetched source position, and the
+/// handshake-set fingerprint. The app layer turns this into a checkpoint
+/// file; the engine never touches the filesystem or any TUI type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobSnapshot {
+    /// Candidates tested across the whole job, all resumes included.
+    pub candidates_tested_total: u64,
+    /// Candidates tested against the current handshake.
+    pub candidates_tested_current_handshake: u64,
+    /// Total handshakes retained by extraction.
+    pub handshakes_total: usize,
+    /// Handshakes fully exhausted; equals `current_handshake`.
+    pub handshakes_completed: usize,
+    /// Handshake to resume at.
+    pub current_handshake: usize,
+    /// Next unfetched source position; resuming there never skips a
+    /// candidate and re-tests at most the in-flight chunk.
+    pub source_position: CandidatePosition,
+    /// Exact candidate-space size when known (mask/charset).
+    pub exact_total: Option<u64>,
+    /// SHA-256 fingerprint of the ordered handshake set (design §4).
+    pub handshakes_fingerprint_sha256: String,
+}
+
+/// Where a resumed job re-enters the test phase (design #49, §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResumeState {
+    /// Handshake index to resume at.
+    pub current_handshake: usize,
+    /// Candidates already tested across the whole job; charged against
+    /// the current invocation's candidate cap (design §8).
+    pub candidates_tested_total: u64,
+    /// Candidates already tested against the current handshake.
+    pub candidates_tested_current_handshake: u64,
+    /// Next unfetched source position.
+    pub source_position: CandidatePosition,
+}
+
+impl ResumeState {
+    /// Build from a validated schema-v2 checkpoint.
+    pub fn from_checkpoint(checkpoint: &Checkpoint) -> Self {
+        Self {
+            current_handshake: checkpoint.handshakes.current_index as usize,
+            candidates_tested_total: checkpoint.progress.candidates_tested_total,
+            candidates_tested_current_handshake: checkpoint
+                .progress
+                .candidates_tested_current_handshake,
+            source_position: checkpoint.progress.source_position.to_candidate(),
+        }
+    }
+}
+
+/// Default checkpoint interval in candidates (decision D3).
+pub const DEFAULT_CHECKPOINT_EVERY_CANDIDATES: u64 = 50_000;
+/// Default checkpoint interval in time (decision D3).
+pub const DEFAULT_CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
+
+/// Job-level control for [`Pipeline::run_job`]: optional resume entry and
+/// optional snapshot sink. Without either, behavior matches
+/// [`Pipeline::run`] plus the richer [`Progress`] fields.
+pub struct JobControl<G> {
+    /// Resume entry point, from a validated checkpoint.
+    pub resume: Option<ResumeState>,
+    /// Receives a [`JobSnapshot`] at the testing start, every interval,
+    /// at each handshake transition, and on graceful abort or limit.
+    /// An error aborts the run. `None` disables checkpointing.
+    pub snapshot_sink: Option<G>,
+    /// Snapshot every this many tested candidates (0 disables).
+    pub checkpoint_every_candidates: u64,
+    /// Snapshot every this much test-phase time (zero disables).
+    pub checkpoint_every: Duration,
+}
+
+impl<G> Default for JobControl<G> {
+    fn default() -> Self {
+        Self {
+            resume: None,
+            snapshot_sink: None,
+            checkpoint_every_candidates: DEFAULT_CHECKPOINT_EVERY_CANDIDATES,
+            checkpoint_every: DEFAULT_CHECKPOINT_EVERY,
+        }
+    }
+}
+
+impl<G> JobControl<G> {
+    /// Checkpointing control with the D3 interval defaults.
+    pub fn with_sink(snapshot_sink: G) -> Self {
+        Self {
+            snapshot_sink: Some(snapshot_sink),
+            ..Self::default()
+        }
+    }
+
+    /// Set the resume entry point.
+    pub fn with_resume(mut self, resume: ResumeState) -> Self {
+        self.resume = Some(resume);
+        self
+    }
 }
 
 /// Pipeline configuration.
@@ -558,20 +691,53 @@ impl Pipeline {
 
     /// Run the full pipeline: read capture, extract handshakes, test candidates.
     ///
-    /// `source` provides password candidates in batches.
-    /// `reader` provides packet records from the capture file.
-    /// `progress` receives an initial snapshot, chunk-boundary snapshots, and
-    /// updates after completed verifications. Cancellation drains in-flight work.
+    /// `progress` receives extraction-phase snapshots, an initial testing
+    /// snapshot, chunk-boundary snapshots, and updates after completed
+    /// verifications. Returning `false` cancels: extraction stops cleanly,
+    /// testing drains in-flight work. No checkpointing; see
+    /// [`Pipeline::run_job`].
     pub fn run<R, S, F>(
         &self,
         source: &mut S,
         reader: &mut CaptureReader<R>,
-        mut progress: F,
+        progress: F,
     ) -> Result<PipelineOutcome, Error>
     where
         R: std::io::Read + std::io::Seek,
         S: BatchedCandidateSource + ?Sized,
         F: FnMut(Progress) -> bool,
+    {
+        self.run_job(
+            source,
+            reader,
+            progress,
+            JobControl::<fn(JobSnapshot) -> io::Result<()>>::default(),
+        )
+    }
+
+    /// Run the pipeline as a resumable job (design #49, §6).
+    ///
+    /// With a snapshot sink in `job`, a [`JobSnapshot`] is emitted at the
+    /// testing start, every checkpoint interval (decision D3 by default),
+    /// at each handshake transition, and on graceful abort or candidate
+    /// limit (decision D4: the checkpoint is kept) — always at a chunk
+    /// boundary, so resuming from a snapshot never skips a candidate.
+    /// With a resume state, extraction re-runs deterministically and
+    /// testing re-enters at the checkpointed handshake and source
+    /// position; limits are re-derived from this invocation and the
+    /// already-tested total is charged against the candidate cap.
+    pub fn run_job<R, S, F, G>(
+        &self,
+        source: &mut S,
+        reader: &mut CaptureReader<R>,
+        mut progress: F,
+        mut job: JobControl<G>,
+    ) -> Result<PipelineOutcome, Error>
+    where
+        R: std::io::Read + std::io::Seek,
+        S: BatchedCandidateSource + ?Sized,
+        F: FnMut(Progress) -> bool,
+        G: FnMut(JobSnapshot) -> io::Result<()>,
     {
         if self.config.batch_size == 0 || self.config.batch_size > 4096 {
             return Err(Error::Configuration {
@@ -648,13 +814,22 @@ impl Pipeline {
             .min(pair_limit_from_budget);
         let max_handshakes = self.config.max_handshakes.min(handshake_limit_from_budget);
 
+        let resume = job.resume;
+        let resume_tested = resume.map_or(0, |r| r.candidates_tested_total);
+        let exact_total = source.exact_total();
+
         let mut extractor = StreamingExtractor::new(extractor_config);
         let mut handshakes: Vec<Handshake> = Vec::new();
 
         // Consume the complete capture. Retained handshakes have an explicit
         // count limit, so a capture with many stations cannot grow this Vec
         // without bound or cause later records to be silently skipped.
+        // Extraction reports progress and honours cancellation every 1,024
+        // records (design §6); no checkpoint exists in this phase, so
+        // aborting here leaves nothing to resume.
+        let mut records_read: u64 = 0;
         while let Some(record) = reader.next_packet()? {
+            records_read += 1;
             let mut discovered = extractor.feed(record)?;
             for handshake in discovered.drain(..) {
                 if handshakes.len() >= max_handshakes {
@@ -666,6 +841,26 @@ impl Pipeline {
                     });
                 }
                 handshakes.push(handshake);
+            }
+            if records_read.is_multiple_of(1024)
+                && !progress(Progress {
+                    phase: ProgressPhase::Extracting { records_read },
+                    candidates_tested: resume_tested,
+                    candidates_tested_total: resume_tested,
+                    candidates_tested_this_run: 0,
+                    exact_total,
+                    batches_completed: 0,
+                    handshakes_ready: handshakes.len(),
+                    handshakes_total: handshakes.len(),
+                    handshakes_completed: resume.map_or(0, |r| r.current_handshake),
+                    current_handshake: resume.map_or(0, |r| r.current_handshake),
+                    checkpointed_tested: resume_tested,
+                    estimated_memory: 0,
+                })
+            {
+                return Ok(PipelineOutcome::Aborted {
+                    tested: resume_tested,
+                });
             }
         }
 
@@ -701,9 +896,47 @@ impl Pipeline {
             return Ok(PipelineOutcome::NoHandshake { reason });
         }
 
-        let mut tested = 0u64;
-        let mut handshakes_tested = 0usize;
+        let handshakes_total = handshakes.len();
+        let fingerprint = handshake_fingerprint(
+            handshakes
+                .iter()
+                .map(|h| ((h.m2.key_info & 0x0007) as u8, h.m2.key_mic.as_slice())),
+        );
+
+        // Resume entry validation (design §5, §8): the checkpoint was
+        // identity-checked by the caller; the engine re-checks everything
+        // that depends on this invocation's extraction and limits.
+        let start_idx = resume.map_or(0, |r| r.current_handshake);
+        if start_idx >= handshakes_total {
+            return Err(Error::Configuration {
+                message: format!(
+                    "resume handshake index {start_idx} is beyond the {handshakes_total} \
+                     handshakes extracted from this capture"
+                ),
+            });
+        }
+        if job.snapshot_sink.is_some() && source.position().is_none() {
+            return Err(Error::Configuration {
+                message: "candidate source cannot be checkpointed (no resume position)".to_string(),
+            });
+        }
+        if let Some(resume) = resume {
+            source
+                .seek_to(resume.source_position)
+                .map_err(|err| Error::Configuration {
+                    message: format!("cannot resume candidate source: {err}"),
+                })?;
+        }
+
+        let mut tested = resume_tested;
+        let mut current_tested = resume.map_or(0, |r| r.candidates_tested_current_handshake);
+        let mut handshakes_tested = start_idx + usize::from(current_tested > 0);
         let mut batches_completed = 0u64;
+        let mut checkpointed_tested = resume_tested;
+        let mut last_snapshot_tested = resume_tested;
+        let mut last_snapshot_at = Instant::now();
+        let mut next_position = source.position();
+
         let base_memory = Self::estimate_memory(&extractor, &handshakes, self.config.batch_size, 1);
         let available_worker_memory = self.config.max_memory_bytes.saturating_sub(base_memory);
         let max_workers_by_memory = available_worker_memory / WORKER_STACK_BYTES;
@@ -720,32 +953,77 @@ impl Pipeline {
             self.config.batch_size,
             worker_count,
         );
-        let progress_snapshot =
-            |candidates_tested, batches_completed, current_handshake| Progress {
-                candidates_tested,
-                batches_completed,
-                handshakes_ready: handshakes.len(),
-                current_handshake,
-                estimated_memory,
+
+        macro_rules! snapshot {
+            ($tested:expr, $idx:expr, $cur_tested:expr, $position:expr) => {{
+                if let (Some(sink), Some(position)) = (&mut job.snapshot_sink, $position) {
+                    sink(JobSnapshot {
+                        candidates_tested_total: $tested,
+                        candidates_tested_current_handshake: $cur_tested,
+                        handshakes_total,
+                        handshakes_completed: $idx,
+                        current_handshake: $idx,
+                        source_position: position,
+                        exact_total,
+                        handshakes_fingerprint_sha256: fingerprint.clone(),
+                    })
+                    .map_err(Error::Io)?;
+                    checkpointed_tested = $tested;
+                    last_snapshot_tested = $tested;
+                    last_snapshot_at = Instant::now();
+                    let _ = (checkpointed_tested, last_snapshot_tested, last_snapshot_at);
+                }
+            }};
+        }
+        macro_rules! progress_snapshot {
+            ($tested:expr, $idx:expr) => {
+                Progress {
+                    phase: ProgressPhase::Testing,
+                    candidates_tested: $tested,
+                    candidates_tested_total: $tested,
+                    candidates_tested_this_run: $tested - resume_tested,
+                    exact_total,
+                    batches_completed,
+                    handshakes_ready: handshakes_total,
+                    handshakes_total,
+                    handshakes_completed: $idx,
+                    current_handshake: $idx,
+                    checkpointed_tested,
+                    estimated_memory,
+                }
             };
+        }
+
+        // A resumed job whose cap is already spent stops immediately,
+        // keeping its checkpoint for a raised-cap resume (design §8, D4).
+        if resume.is_some() && tested >= self.config.max_candidates {
+            snapshot!(tested, start_idx, current_tested, next_position);
+            return Ok(PipelineOutcome::LimitReached {
+                tested,
+                handshakes_tested,
+            });
+        }
+
+        // Establish the checkpoint at the testing start so a crash before
+        // the first interval still resumes from a known position.
+        snapshot!(tested, start_idx, current_tested, next_position);
 
         // Report the initial state so cancellation is honored before the first
         // candidate is verified.
-        if !progress(progress_snapshot(0, 0, 0)) {
-            return Ok(PipelineOutcome::Aborted { tested: 0 });
+        if !progress(progress_snapshot!(tested, start_idx)) {
+            return Ok(PipelineOutcome::Aborted { tested });
         }
 
-        for (handshake_idx, handshake) in handshakes.iter().enumerate() {
-            let mut current_handshake_tested = false;
-            if handshake_idx > 0 {
-                // Every handshake receives the same candidate sequence. Sources
-                // that cannot rewind (for example stdin) return an explicit error.
-                source.reset().map_err(Error::Io)?;
-            }
+        for (handshake_idx, handshake) in handshakes.iter().enumerate().skip(start_idx) {
+            let mut current_handshake_counted = current_tested > 0;
 
             loop {
                 if tested >= self.config.max_candidates {
+                    // Peek without losing the resume position: the peeked
+                    // candidate is not verified, so the snapshot points
+                    // before it and a raised-cap resume tests it.
                     if has_remaining_candidate(source).map_err(Error::Io)? {
+                        snapshot!(tested, handshake_idx, current_tested, next_position);
                         return Ok(PipelineOutcome::LimitReached {
                             tested,
                             handshakes_tested,
@@ -754,29 +1032,47 @@ impl Pipeline {
                     break;
                 }
 
+                // Fetch one batch item by item, recording the source
+                // position before each item, so a snapshot can name the
+                // exact next untested candidate even mid-batch.
                 let remaining = self.config.max_candidates - tested;
                 let request_size = usize::try_from(remaining)
                     .unwrap_or(usize::MAX)
                     .min(self.config.batch_size);
-                let batch = source.next_batch(request_size).map_err(Error::Io)?;
+                let mut batch: Vec<(Vec<u8>, Option<CandidatePosition>)> =
+                    Vec::with_capacity(request_size);
+                let mut source_exhausted = false;
+                while batch.len() < request_size {
+                    let position_before = source.position();
+                    match source.next().map_err(Error::Io)? {
+                        Some(candidate) => batch.push((candidate, position_before)),
+                        None => {
+                            source_exhausted = true;
+                            break;
+                        }
+                    }
+                }
                 if batch.is_empty() {
                     break;
                 }
+                let end_position = source.position();
 
-                let mut batch_iter = batch.into_iter();
-                loop {
+                let mut item_idx = 0usize;
+                while item_idx < batch.len() {
                     // Check cancellation before each bounded verification chunk.
-                    if !progress(progress_snapshot(tested, batches_completed, handshake_idx)) {
+                    if !progress(progress_snapshot!(tested, handshake_idx)) {
+                        snapshot!(tested, handshake_idx, current_tested, batch[item_idx].1);
                         return Ok(PipelineOutcome::Aborted { tested });
                     }
 
                     let mut candidates = Vec::with_capacity(PARALLEL_BATCH_SIZE);
-                    while candidates.len() < PARALLEL_BATCH_SIZE {
-                        let Some(candidate) = batch_iter.next() else {
-                            break;
-                        };
-                        if is_valid_psk_candidate(&candidate) {
-                            candidates.push(candidate);
+                    let mut candidate_positions = Vec::with_capacity(PARALLEL_BATCH_SIZE);
+                    while candidates.len() < PARALLEL_BATCH_SIZE && item_idx < batch.len() {
+                        let (candidate, position_before) = &batch[item_idx];
+                        item_idx += 1;
+                        if is_valid_psk_candidate(candidate) {
+                            candidates.push(candidate.clone());
+                            candidate_positions.push(*position_before);
                         }
                     }
                     if candidates.is_empty() {
@@ -785,19 +1081,28 @@ impl Pipeline {
 
                     let outcome =
                         verify_batch_parallel(handshake, &candidates, worker_count, |completed| {
-                            progress(progress_snapshot(
-                                tested + completed as u64,
-                                batches_completed,
-                                handshake_idx,
-                            ))
+                            progress(progress_snapshot!(tested + completed as u64, handshake_idx))
                         })
                         .map_err(Error::Io)?;
                     let completed = outcome.completed() as u64;
                     tested += completed;
-                    if completed > 0 && !current_handshake_tested {
+                    current_tested += completed;
+                    if completed > 0 && !current_handshake_counted {
                         handshakes_tested += 1;
-                        current_handshake_tested = true;
+                        current_handshake_counted = true;
                     }
+
+                    // Completed verifications are an exact prefix of the
+                    // chunk (workers take indices in order and in-flight
+                    // work drains), so the next untested candidate is
+                    // well-defined even on abort.
+                    next_position = if (completed as usize) < candidates.len() {
+                        candidate_positions[completed as usize]
+                    } else if item_idx < batch.len() {
+                        batch[item_idx].1
+                    } else {
+                        end_position
+                    };
 
                     match outcome {
                         BatchVerification::Found { index, .. } => {
@@ -808,13 +1113,35 @@ impl Pipeline {
                             });
                         }
                         BatchVerification::Aborted { .. } => {
+                            snapshot!(tested, handshake_idx, current_tested, next_position);
                             return Ok(PipelineOutcome::Aborted { tested });
                         }
-                        BatchVerification::Exhausted { .. } => {}
+                        BatchVerification::Exhausted { .. } => {
+                            let count_due = job.checkpoint_every_candidates > 0
+                                && tested - last_snapshot_tested >= job.checkpoint_every_candidates;
+                            let time_due = !job.checkpoint_every.is_zero()
+                                && last_snapshot_at.elapsed() >= job.checkpoint_every;
+                            if count_due || time_due {
+                                snapshot!(tested, handshake_idx, current_tested, next_position);
+                            }
+                        }
                     }
                 }
 
                 batches_completed += 1;
+                if source_exhausted {
+                    break;
+                }
+            }
+
+            // Handshake exhausted: rewind for the next one and snapshot the
+            // transition (design §6). The final handshake needs none: the
+            // job is complete and the checkpoint is deleted by the caller.
+            if handshake_idx + 1 < handshakes_total {
+                source.reset().map_err(Error::Io)?;
+                current_tested = 0;
+                next_position = source.position();
+                snapshot!(tested, handshake_idx + 1, 0, next_position);
             }
         }
 
