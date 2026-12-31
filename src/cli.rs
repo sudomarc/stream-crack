@@ -21,6 +21,9 @@ OPTIONS:
         --length <RANGE>     Define password length (N or MIN-MAX)
         --mask-file <FILE>   Read charset and length from a config file
         --ssid <NAME>        Network SSID, if the capture has no beacon/probe response
+        --checkpoint <FILE>  Save resumable job state to FILE (explicit path, no default)
+        --resume             Resume from the --checkpoint file (required to exist)
+        --fresh              Discard any existing --checkpoint file and start over
     -o, --output <FILE>      Export a sanitized JSON report
         --max-file-size <N>  Maximum capture size in bytes
         --max-memory <N>     Maximum memory budget in bytes
@@ -41,7 +44,7 @@ LEGACY TOKENS: ?l lowercase, ?u uppercase, ?d digits, ?s symbols, ?a all, ?? lit
 EXAMPLE:
     streamcrack -c --charset '[a-z,0-9]' --length 8-12 capture.pcap
 
-Captures: PCAP/PCAPNG (either byte order), Ethernet/raw 802.11/radiotap frames. Descriptor versions 1 (TKIP), 2 (CCMP) and 3 (AES-CMAC) are verifiable; other versions and 802.11r are named as unsupported. Exit status 0 means found (or inspection ok); NOT FOUND/INCOMPLETE/NO USABLE HANDSHAKE/ABORTED/errors exit 1. Verification is parallel: in-flight candidates finish after a match, so the tested count can exceed the password position. Search is capped at 10,000,000 tested candidates. The final status distinguishes a match, exhausted candidates, a reached limit, and a missing handshake. Large spaces may remain incomplete. Progress refreshes every second with the tested count, speed, and elapsed time. Ctrl+C stops between candidate verifications and reports ABORTED. \"NO RECENT PROGRESS\" means no candidate has completed in five seconds; it does not prove a deadlock. Processing is local and offline.
+Captures: PCAP/PCAPNG (either byte order), Ethernet/raw 802.11/radiotap frames. Descriptor versions 1 (TKIP), 2 (CCMP) and 3 (AES-CMAC) are verifiable; other versions and 802.11r are named as unsupported. Exit status 0 means found (or inspection ok); NOT FOUND/INCOMPLETE/NO USABLE HANDSHAKE/ABORTED/errors exit 1. Verification is parallel: in-flight candidates finish after a match, so the tested count can exceed the password position. Search is capped at 10,000,000 tested candidates. The final status distinguishes a match, exhausted candidates, a reached limit, and a missing handshake. Large spaces may remain incomplete. Progress refreshes every second with the tested count, speed, and elapsed time. Ctrl+C or SIGTERM stops gracefully, saves the checkpoint if --checkpoint was given, and reports ABORTED; a second Ctrl+C exits immediately (130) keeping the previous checkpoint. With --checkpoint, job state (non-secret counters, offsets and SHA-256 identity hashes only) is saved every 50,000 candidates or 30 s, on abort, and at handshake transitions; re-run with the same capture/source options plus --checkpoint <FILE> --resume to continue without retesting completed candidates. An existing checkpoint without --resume or --fresh is an error; --fresh discards it. Found and exhausted jobs delete the checkpoint; a reached candidate limit keeps it. \"NO RECENT PROGRESS\" means no candidate has completed in five seconds; it does not prove a deadlock. Processing is local and offline.
 ";
 
 const MASK_HELP: &str = "MASK SYNTAX
@@ -74,6 +77,9 @@ pub struct Cli {
     pub length: Option<String>,
     pub mask_file: Option<PathBuf>,
     pub ssid: Option<String>,
+    pub checkpoint: Option<PathBuf>,
+    pub resume: bool,
+    pub fresh: bool,
 }
 
 impl Cli {
@@ -95,6 +101,9 @@ impl Cli {
         let mut length: Option<String> = None;
         let mut mask_file: Option<PathBuf> = None;
         let mut ssid: Option<String> = None;
+        let mut checkpoint: Option<PathBuf> = None;
+        let mut resume = false;
+        let mut fresh = false;
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -144,6 +153,12 @@ impl Cli {
                 s if s.starts_with("--mask-file=") => mask_file = Some(PathBuf::from(&s[12..])),
                 "--ssid" => ssid = Some(take_value(&mut args, "--ssid")?),
                 s if s.starts_with("--ssid=") => ssid = Some(s[7..].to_string()),
+                "--checkpoint" => {
+                    checkpoint = Some(PathBuf::from(take_value(&mut args, "--checkpoint")?))
+                }
+                s if s.starts_with("--checkpoint=") => checkpoint = Some(PathBuf::from(&s[13..])),
+                "--resume" => resume = true,
+                "--fresh" => fresh = true,
                 s if s.starts_with('-') => {
                     return Err(format!("unrecognized argument: {arg}"));
                 }
@@ -186,6 +201,22 @@ impl Cli {
         if output.is_some() && (tui || crack) {
             return Err("--output exports an inspection report and cannot be combined with --tui or --crack".to_string());
         }
+        if checkpoint.is_some() && !crack {
+            return Err("--checkpoint requires --crack".to_string());
+        }
+        if resume && checkpoint.is_none() {
+            return Err(
+                "--resume requires --checkpoint <FILE> (no default checkpoint path)".to_string(),
+            );
+        }
+        if fresh && checkpoint.is_none() {
+            return Err(
+                "--fresh requires --checkpoint <FILE> (no default checkpoint path)".to_string(),
+            );
+        }
+        if resume && fresh {
+            return Err("--resume and --fresh cannot be combined".to_string());
+        }
         if let Some(name) = &ssid {
             if !crack {
                 return Err("--ssid requires --crack".to_string());
@@ -208,6 +239,9 @@ impl Cli {
             length,
             mask_file,
             ssid,
+            checkpoint,
+            resume,
+            fresh,
         })
     }
 
@@ -370,6 +404,56 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn parsing_accepts_checkpoint_flags_with_crack_only() {
+        let cli = Cli::parse_from(vec![
+            "capture.cap".into(),
+            "-c".into(),
+            "--wordlist".into(),
+            "words.txt".into(),
+            "--checkpoint".into(),
+            "job.json".into(),
+            "--resume".into(),
+        ])
+        .unwrap();
+        assert_eq!(cli.checkpoint, Some(PathBuf::from("job.json")));
+        assert!(cli.resume);
+        assert!(!cli.fresh);
+
+        let fresh = Cli::parse_from(vec![
+            "capture.cap".into(),
+            "-c".into(),
+            "--wordlist".into(),
+            "words.txt".into(),
+            "--checkpoint=job.json".into(),
+            "--fresh".into(),
+        ])
+        .unwrap();
+        assert!(fresh.fresh);
+
+        // No default checkpoint path (decision D1): --resume/--fresh alone,
+        // checkpointing without --crack, and --resume with --fresh all fail.
+        for args in [
+            vec!["capture.cap", "-c", "--wordlist", "words.txt", "--resume"],
+            vec!["capture.cap", "-c", "--wordlist", "words.txt", "--fresh"],
+            vec!["capture.cap", "--checkpoint", "job.json"],
+            vec![
+                "capture.cap",
+                "-c",
+                "--wordlist",
+                "words.txt",
+                "--checkpoint",
+                "job.json",
+                "--resume",
+                "--fresh",
+            ],
+        ] {
+            assert!(
+                Cli::parse_from(args.into_iter().map(String::from).collect::<Vec<_>>()).is_err()
+            );
+        }
     }
 
     #[test]

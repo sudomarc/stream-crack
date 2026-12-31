@@ -576,6 +576,12 @@ pub const DEFAULT_CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
 pub struct JobControl<G> {
     /// Resume entry point, from a validated checkpoint.
     pub resume: Option<ResumeState>,
+    /// Handshake set the checkpoint was written against: `(total,
+    /// fingerprint)`. Validated after extraction, before any candidate is
+    /// tested, because the fingerprint is only known once the capture has
+    /// been scanned. A mismatch is a named incompatibility error and the
+    /// checkpoint file is left untouched by the caller.
+    pub expected_handshakes: Option<(usize, String)>,
     /// Receives a [`JobSnapshot`] at the testing start, every interval,
     /// at each handshake transition, and on graceful abort or limit.
     /// An error aborts the run. `None` disables checkpointing.
@@ -590,6 +596,7 @@ impl<G> Default for JobControl<G> {
     fn default() -> Self {
         Self {
             resume: None,
+            expected_handshakes: None,
             snapshot_sink: None,
             checkpoint_every_candidates: DEFAULT_CHECKPOINT_EVERY_CANDIDATES,
             checkpoint_every: DEFAULT_CHECKPOINT_EVERY,
@@ -609,6 +616,12 @@ impl<G> JobControl<G> {
     /// Set the resume entry point.
     pub fn with_resume(mut self, resume: ResumeState) -> Self {
         self.resume = Some(resume);
+        self
+    }
+
+    /// Set the expected handshake set from the checkpoint being resumed.
+    pub fn with_expected_handshakes(mut self, total: usize, fingerprint: String) -> Self {
+        self.expected_handshakes = Some((total, fingerprint));
         self
     }
 }
@@ -887,6 +900,37 @@ impl Pipeline {
             }
         }
 
+        let handshakes_total = handshakes.len();
+        let fingerprint = handshake_fingerprint(
+            handshakes
+                .iter()
+                .map(|h| ((h.m2.key_info & 0x0007) as u8, h.m2.key_mic.as_slice())),
+        );
+
+        // Resume identity, handshake part (design §5): checked here, after
+        // deterministic re-extraction and before any candidate is tested,
+        // so a changed capture can never silently resume into a different
+        // handshake set. This precedes the NoHandshake outcome: resuming
+        // against a capture that no longer yields the checkpointed set is
+        // an incompatibility, not a fresh no-handshake result.
+        if let Some((expected_total, expected_fingerprint)) = &job.expected_handshakes {
+            if *expected_total != handshakes_total {
+                return Err(Error::Configuration {
+                    message: format!(
+                        "checkpoint is incompatible with this capture: handshake count \
+                         differs (checkpoint {expected_total}, current {handshakes_total})"
+                    ),
+                });
+            }
+            if expected_fingerprint != &fingerprint {
+                return Err(Error::Configuration {
+                    message: "checkpoint is incompatible with this capture: handshake set \
+                              differs (fingerprint mismatch)"
+                        .to_string(),
+                });
+            }
+        }
+
         if handshakes.is_empty() {
             let reason = if extractor.unsupported_reasons().is_empty() {
                 None
@@ -895,13 +939,6 @@ impl Pipeline {
             };
             return Ok(PipelineOutcome::NoHandshake { reason });
         }
-
-        let handshakes_total = handshakes.len();
-        let fingerprint = handshake_fingerprint(
-            handshakes
-                .iter()
-                .map(|h| ((h.m2.key_info & 0x0007) as u8, h.m2.key_mic.as_slice())),
-        );
 
         // Resume entry validation (design §5, §8): the checkpoint was
         // identity-checked by the caller; the engine re-checks everything

@@ -55,7 +55,28 @@ using exactly one candidate source:
     streamcrack --crack --mask-file password.mask capture.pcap
 
 Search is capped at 10,000,000 tested candidates, progress is reported while
-running, and Ctrl+C stops between candidate verifications. Candidates are
+running, and Ctrl+C or SIGTERM stops gracefully between candidate
+verifications (a second Ctrl+C exits immediately with status 130).
+
+Long jobs can be resumed. `--checkpoint <FILE>` (explicit path, no default)
+saves non-secret job state — counters, source offset/ordinal, and SHA-256
+identity hashes of the capture, candidate source, SSID override, and
+handshake set; never candidates, passwords, keys, SSIDs, or MACs — every
+50,000 candidates or 30 seconds, on graceful abort, and at handshake
+transitions:
+
+    streamcrack --crack --wordlist words.txt --checkpoint job.json capture.pcap
+    # after Ctrl+C, re-run with the same capture/source options:
+    streamcrack --crack --wordlist words.txt --checkpoint job.json --resume capture.pcap
+
+Resume re-validates the job identity and continues at the next untested
+candidate without skipping or retesting completed work; the tested total
+stays charged against the 10,000,000 cap across resumes. An existing
+checkpoint without `--resume` or `--fresh` is an error (never a silent
+resume or overwrite); `--fresh` discards it explicitly. A corrupt
+checkpoint is quarantined aside and named, never silently restarted over.
+Found and exhausted jobs delete the checkpoint; a reached candidate limit
+keeps it. Candidates are
 verified in parallel batches: when a match is found no new batch starts,
 but verifications already in flight finish, so the reported tested count
 can exceed the password's position in the candidate source. Exit status
