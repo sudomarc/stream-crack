@@ -2,7 +2,7 @@
 
 use std::io;
 
-use crate::engine::{BatchedCandidateSource, CandidateSource};
+use crate::engine::{BatchedCandidateSource, CandidatePosition, CandidateSource};
 
 /// Parsed character set and inclusive password-length range.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +165,19 @@ impl CharsetSource {
         })
     }
 
+    /// Exact space size, or `None` when it exceeds u64.
+    fn total_space(&self) -> Option<u64> {
+        let mut total: u64 = 0;
+        for length in self.min_length..=self.max_length {
+            let mut space: u64 = 1;
+            for _ in 0..length {
+                space = space.checked_mul(self.charset.len() as u64)?;
+            }
+            total = total.checked_add(space)?;
+        }
+        Some(total)
+    }
+
     fn advance_length(&mut self) {
         if self.current_length >= self.max_length {
             self.done = true;
@@ -201,7 +214,11 @@ impl CandidateSource for CharsetSource {
     }
 
     fn remaining_hint(&self) -> u64 {
-        self.max_candidates.saturating_sub(self.emitted)
+        let by_cap = self.max_candidates.saturating_sub(self.emitted);
+        match self.total_space() {
+            Some(space) => by_cap.min(space.saturating_sub(self.emitted)),
+            None => by_cap,
+        }
     }
 
     fn reset(&mut self) -> Result<(), io::Error> {
@@ -209,6 +226,58 @@ impl CandidateSource for CharsetSource {
         self.counters = vec![0; self.min_length];
         self.emitted = 0;
         self.done = false;
+        Ok(())
+    }
+
+    fn position(&self) -> Option<CandidatePosition> {
+        Some(CandidatePosition::Ordinal(self.emitted))
+    }
+
+    fn seek_to(&mut self, position: CandidatePosition) -> Result<(), io::Error> {
+        let CandidatePosition::Ordinal(ordinal) = position else {
+            return Err(invalid("charset source requires an ordinal position"));
+        };
+        let space = self.total_space();
+        let limit = match space {
+            Some(space) => space.min(self.max_candidates),
+            None => self.max_candidates,
+        };
+        if ordinal > limit {
+            return Err(invalid(&format!(
+                "charset ordinal {ordinal} exceeds source limit {limit}"
+            )));
+        }
+        // Walk length bands, then mixed-radix decomposition inside the
+        // band (rightmost position fastest, as in `next`). Counters are
+        // recomputed from the ordinal, never stored.
+        let mut remainder = ordinal;
+        for length in self.min_length..=self.max_length {
+            let band = (self.charset.len() as u64).checked_pow(length as u32);
+            let in_band = match band {
+                Some(band) if remainder >= band => {
+                    remainder -= band;
+                    continue;
+                }
+                _ => true,
+            };
+            if in_band {
+                self.current_length = length;
+                self.counters = vec![0; length];
+                for pos in (0..length).rev() {
+                    let radix = self.charset.len() as u64;
+                    self.counters[pos] = (remainder % radix) as usize;
+                    remainder /= radix;
+                }
+                self.emitted = ordinal;
+                self.done = false;
+                return Ok(());
+            }
+        }
+        // Ordinal is exactly the whole space: exhausted.
+        self.current_length = self.max_length;
+        self.counters = vec![0; self.max_length];
+        self.emitted = ordinal;
+        self.done = true;
         Ok(())
     }
 }
@@ -223,6 +292,11 @@ impl BatchedCandidateSource for CharsetSource {
             }
         }
         Ok(batch)
+    }
+
+    fn exact_total(&self) -> Option<u64> {
+        self.total_space()
+            .map(|space| space.min(self.max_candidates))
     }
 }
 
@@ -269,5 +343,41 @@ mod tests {
         assert!(source.next().unwrap().is_none());
         source.reset().unwrap();
         assert_eq!(source.next().unwrap().unwrap(), b"aaaaaaaa".to_vec());
+    }
+
+    #[test]
+    fn charset_position_seek_resumes_across_length_bands() {
+        // Synthetic space: 2^8 + 2^9 = 768 candidates.
+        let spec = || CharsetSpec {
+            charset: vec![b'a', b'b'],
+            min_length: 8,
+            max_length: 9,
+        };
+        let mut source = CharsetSource::new(spec(), u64::MAX).unwrap();
+        assert_eq!(source.exact_total(), Some(768));
+        for _ in 0..300 {
+            source.next().unwrap().unwrap();
+        }
+        assert_eq!(source.position(), Some(CandidatePosition::Ordinal(300)));
+        let expected: Vec<_> = (0..10).map(|_| source.next().unwrap().unwrap()).collect();
+        assert_eq!(expected[0].len(), 9); // crossed into the length-9 band
+
+        let mut resumed = CharsetSource::new(spec(), u64::MAX).unwrap();
+        resumed.seek_to(CandidatePosition::Ordinal(300)).unwrap();
+        let got: Vec<_> = (0..10).map(|_| resumed.next().unwrap().unwrap()).collect();
+        assert_eq!(got, expected);
+
+        resumed.seek_to(CandidatePosition::Ordinal(768)).unwrap();
+        assert!(resumed.next().unwrap().is_none());
+        assert!(resumed.seek_to(CandidatePosition::Ordinal(769)).is_err());
+        assert!(
+            resumed
+                .seek_to(CandidatePosition::WordlistOffset(0))
+                .is_err()
+        );
+        // Cap below the space bounds the seekable range too.
+        let mut capped = CharsetSource::new(spec(), 10).unwrap();
+        assert_eq!(capped.exact_total(), Some(10));
+        assert!(capped.seek_to(CandidatePosition::Ordinal(11)).is_err());
     }
 }

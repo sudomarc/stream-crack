@@ -3,6 +3,7 @@
 All notable changes to StreamCrack are documented here. The website changelog is published from the same release history.
 
 ## Unreleased
+- Add candidate-source resume positions (issue #49 slice 1): `position()`/`seek_to()` on wordlist (byte offset, counting skipped blank/overlong lines), mask and charset (ordinal, never odometer counters), with exact-total reporting for charset. No CLI change; checkpoint wiring remains unimplemented.
 - Add the resumable-jobs design document for issue #49 (docs/design/resumable_jobs.md): versioned non-secret checkpoint format, cancellation boundaries, exact progress metrics, and a synthetic test plan. Design only; end-to-end resume remains unimplemented.
 - Fix PCAPNG reading of real captures: the SHB byte-order magic is 0x1A2B3C4D (the reader expected 0x01020304, rejecting real little-endian files and misreading big-endian block lengths). Both byte orders and later sections are now parsed, interface link types appear in inspection summaries, and retained diagnostics/interfaces are capped against hostile files.
 - Fix handshake pairing shadowing: a stale M2 from an abandoned attempt no longer pairs with the next attempt's M1 and discards the pair before the real M2 arrives; fast-transition (802.11r) AKMs are named as unsupported instead of NOT FOUND.
