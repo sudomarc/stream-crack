@@ -88,9 +88,13 @@ assess; verification is local.
 
 At first startup the tool asks once whether to save an access key for
 optional plain-language help (for example, explaining why a capture has
-no usable handshake). With a key, only limited statistics — diagnostic
-codes and aggregate counts, never the capture, never a found password,
-never your files — are sent to NVIDIA. Without a key, or in a build made
+no usable handshake, or preparing a wordlist job by ordering and
+extending its candidates). With a key, only limited statistics —
+diagnostic codes, aggregate counts, pattern shapes, and the network
+name when `--ssid` is given; never the capture, never a found password,
+never your files or wordlist contents — are sent to NVIDIA. Candidate
+preparation is skipped with `--checkpoint`, so resumable jobs keep
+their exact source identity. Without a key, or in a build made
 with `--no-default-features`, nothing leaves the machine and everything
 works exactly as before. `--replace-saved-key` and `--remove-saved-key`
 manage the saved key; it is stored in the OS keyring where available,

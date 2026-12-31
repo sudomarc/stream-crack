@@ -1,7 +1,14 @@
 # Backend AI Assist (NVIDIA NIM) — Design (#74)
 
-Status: **thin first slice implemented** (decision D5: client + key
-lifecycle + use 9); the remaining uses in §7 are not implemented yet.
+Status: **thin first slice (use 9) and slice 1 candidates (uses
+1-8) implemented**; slices 2-5 in §7 are not implemented yet. Slice 1
+notes: preparation applies to wordlist sources without
+`--checkpoint` (a materialized ordering is not reproducible across
+runs, so resumable jobs keep the plain source and exact identity);
+wordlists over 1,000,000 candidates degrade to file-order streaming;
+the SSID is only known pre-job when `--ssid` is given; use 5
+(reprioritize from failure counts) is implemented in the facade and
+local machinery, wired into a run at resume reordering (use 17).
 Decisions D1–D5 in §11 were approved 2026-12-31. Nothing in this
 document authorizes sending real capture data, real candidates, or a
 real API key anywhere; implementation tests are synthetic with mocked

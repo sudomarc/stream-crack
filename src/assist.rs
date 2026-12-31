@@ -1,8 +1,9 @@
 //! Optional backend assist facade (design #74, thin first slice).
 //!
-//! Scope of this slice: the NIM client with the hardcoded five-model
-//! fallback chain, the first-startup key lifecycle, and use 9
-//! (plain-language capture diagnosis). The engine never calls the
+//! Scope: the NIM client with the hardcoded five-model fallback
+//! chain, the first-startup key lifecycle, use 9 (plain-language
+//! capture diagnosis), and slice 1 candidate preparation (uses 1-8,
+//! local machinery in `crate::candidates`). The engine never calls the
 //! network; this facade is only invoked by the app layer before or
 //! after a job, and every failure degrades to current behavior.
 //!
@@ -20,6 +21,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::candidates::{ClusterShape, FragmentPlan, MutationRule, Rubric, WordlistStats};
 use crate::domain::{CaptureSummary, DiagnosticKind};
 
 /// NIM OpenAI-compatible chat completions endpoint.
@@ -40,6 +42,13 @@ pub const MODEL_CHAIN: [&str; 5] = [
 
 /// Index of the preferred chain entry for use 9 (cheap/fast diagnosis).
 const DIAGNOSIS_PREFERRED: usize = 4;
+/// Preferred entries per use (design §7): strategy/generation/SSID
+/// model 1, failure learning/estimate model 2, mutations/fragments
+/// model 3, dedup adjudication model 5.
+const STRATEGY_PREFERRED: usize = 0;
+const REASONING_PREFERRED: usize = 1;
+const STRUCTURED_PREFERRED: usize = 2;
+const CHEAP_PREFERRED: usize = 4;
 
 /// Maximum assist calls per process (design §8 budget).
 const MAX_CALLS_PER_PROCESS: usize = 6;
@@ -66,6 +75,8 @@ pub const UI_STRINGS: &[&str] = &[
     "La clé enregistrée a été refusée. Tu peux la remplacer avec --replace-saved-key, ou continuer sans.",
     "Explication :",
     "Préparation…",
+    "Estimation :",
+    "Candidats préparés :",
 ];
 
 /// A saved access key. `Debug` never prints it; bytes are overwritten
@@ -511,6 +522,27 @@ impl<T: Transport> Assist<T> {
     /// Returns `Err` for every degradation path; the caller prints
     /// exactly what it printed before this feature existed.
     pub fn diagnose(&mut self, request: &DiagnosisRequest) -> Result<String, AssistFailure> {
+        let payload = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
+        self.call_validated(
+            DIAGNOSIS_PREFERRED,
+            DIAGNOSIS_PROMPT,
+            &payload,
+            300,
+            validate_explanation,
+        )
+    }
+
+    /// One budgeted call down the fallback chain from `preferred`.
+    /// `validate` turns untrusted model content into a typed value;
+    /// rejection counts as a model failure and falls back (design §4).
+    fn call_validated<U>(
+        &mut self,
+        preferred: usize,
+        prompt: &str,
+        payload: &serde_json::Value,
+        max_tokens: u32,
+        validate: impl Fn(&str) -> Option<U>,
+    ) -> Result<U, AssistFailure> {
         if self.stopped {
             return Err(AssistFailure::KeyRefused);
         }
@@ -520,10 +552,8 @@ impl<T: Transport> Assist<T> {
         if self.calls >= MAX_CALLS_PER_PROCESS {
             return Err(AssistFailure::BudgetSpent);
         }
-        let payload = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
-        // Preferred entry first, then walk down and wrap (design §2).
         let order: Vec<usize> = (0..MODEL_CHAIN.len())
-            .map(|step| (DIAGNOSIS_PREFERRED + step) % MODEL_CHAIN.len())
+            .map(|step| (preferred + step) % MODEL_CHAIN.len())
             .collect();
         for index in order {
             if self.dead[index] {
@@ -538,18 +568,18 @@ impl<T: Transport> Assist<T> {
                 let body = serde_json::json!({
                     "model": MODEL_CHAIN[index],
                     "messages": [
-                        {"role": "system", "content": DIAGNOSIS_PROMPT},
+                        {"role": "system", "content": prompt},
                         {"role": "user", "content": payload.to_string()},
                     ],
                     "temperature": 0.2,
-                    "max_tokens": 300,
+                    "max_tokens": max_tokens,
                 });
                 match self.transport.post(key, &body) {
                     Ok(response) => match response.status {
-                        200 => match parse_explanation(&response.body) {
-                            Some(text) => return Ok(text),
-                            // Malformed output counts as a model
-                            // failure and falls back (design §4).
+                        200 => match extract_content(&response.body)
+                            .and_then(|content| validate(&content))
+                        {
+                            Some(value) => return Ok(value),
                             None => break,
                         },
                         401 | 403 => {
@@ -573,24 +603,333 @@ impl<T: Transport> Assist<T> {
         }
         Err(AssistFailure::AllModelsFailed)
     }
+
+    fn call_json(
+        &mut self,
+        preferred: usize,
+        prompt: &str,
+        payload: &serde_json::Value,
+        max_tokens: u32,
+    ) -> Result<serde_json::Value, AssistFailure> {
+        self.call_validated(preferred, prompt, payload, max_tokens, |content| {
+            let text = content
+                .trim()
+                .trim_start_matches("```json")
+                .trim_start_matches("```")
+                .trim_end_matches("```")
+                .trim();
+            serde_json::from_str::<serde_json::Value>(text)
+                .ok()
+                .filter(|value| value.is_object())
+        })
+    }
+
+    /// Uses 1+7: scoring rubric from aggregate stats (+ SSID when
+    /// known, decision D2), applied locally to reorder the wordlist.
+    pub fn candidate_strategy(
+        &mut self,
+        stats: &WordlistStats,
+        ssid: Option<&str>,
+    ) -> Result<Rubric, AssistFailure> {
+        let request = StrategyRequest::new(stats, ssid);
+        let payload = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
+        let value = self.call_json(STRATEGY_PREFERRED, STRATEGY_PROMPT, &payload, 400)?;
+        parse_rubric(&value).ok_or(AssistFailure::AllModelsFailed)
+    }
+
+    /// Use 2 (+7): generated candidates from human patterns. The
+    /// SSID may leave (D2); returned strings are guesses validated
+    /// locally by the caller.
+    pub fn generate_candidates(
+        &mut self,
+        ssid: Option<&str>,
+        budget: usize,
+    ) -> Result<Vec<String>, AssistFailure> {
+        let request = GenerationRequest {
+            ssid: ssid.map(str::to_string),
+            locale_hint: "fr".to_string(),
+            budget: budget.min(crate::candidates::MAX_GENERATED) as u64,
+        };
+        let payload = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
+        let value = self.call_json(STRATEGY_PREFERRED, GENERATION_PROMPT, &payload, 4_000)?;
+        let list = value
+            .get("candidates")
+            .and_then(|c| c.as_array())
+            .ok_or(AssistFailure::AllModelsFailed)?;
+        Ok(list
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .take(crate::candidates::MAX_GENERATED)
+            .collect())
+    }
+
+    /// Uses 3+6: mutation rule names and a fragment plan. Base words
+    /// never leave (D3); execution is local.
+    pub fn candidate_rules(
+        &mut self,
+        stats: &WordlistStats,
+    ) -> Result<(Vec<MutationRule>, FragmentPlan), AssistFailure> {
+        let request = RulesRequest::new(stats);
+        let payload = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
+        let value = self.call_json(STRUCTURED_PREFERRED, RULES_PROMPT, &payload, 400)?;
+        let rules: Vec<MutationRule> = value
+            .get("mutation_rules")
+            .and_then(|r| r.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|item| item.as_str().and_then(MutationRule::from_name))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let plan = value
+            .get("fragment_plan")
+            .map(|plan| FragmentPlan {
+                word_digits: json_u8(plan, "word_digits"),
+                word_year: json_u8(plan, "word_year"),
+                word_symbol: json_u8(plan, "word_symbol"),
+                word_word: json_u8(plan, "word_word"),
+            })
+            .unwrap_or_default()
+            .sanitized();
+        if rules.is_empty() && plan == FragmentPlan::default() {
+            return Err(AssistFailure::AllModelsFailed);
+        }
+        Ok((rules, plan))
+    }
+
+    /// Use 4: adjudicate near-duplicate clusters by shape only.
+    /// Returns preferred `pattern_class:length` keys, best first.
+    pub fn adjudicate_dedup(
+        &mut self,
+        clusters: &[ClusterShape],
+    ) -> Result<Vec<String>, AssistFailure> {
+        if clusters.is_empty() {
+            return Ok(Vec::new());
+        }
+        let request = DedupRequest {
+            clusters: clusters
+                .iter()
+                .take(64)
+                .map(|shape| ClusterShapePayload {
+                    pattern_class: shape.pattern_class.clone(),
+                    length: shape.length as u64,
+                    count: shape.count,
+                })
+                .collect(),
+        };
+        let payload = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
+        let value = self.call_json(CHEAP_PREFERRED, DEDUP_PROMPT, &payload, 300)?;
+        let known: std::collections::HashSet<String> =
+            clusters.iter().map(ClusterShape::key).collect();
+        Ok(value
+            .get("preferred_shapes")
+            .and_then(|s| s.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|item| item.as_str())
+                    .filter(|shape| known.contains(*shape))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Use 5: reprioritized pattern-class weights from failure
+    /// counts only; failed candidate strings never leave.
+    pub fn reprioritize(
+        &mut self,
+        failure_counts: &BTreeMap<String, u64>,
+    ) -> Result<BTreeMap<String, i32>, AssistFailure> {
+        let request = ReprioritizeRequest {
+            pattern_failure_counts: failure_counts
+                .iter()
+                .filter(|(class, _)| crate::candidates::PATTERN_CLASSES.contains(&class.as_str()))
+                .map(|(class, count)| (class.clone(), *count))
+                .collect(),
+        };
+        let payload = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
+        let value = self.call_json(REASONING_PREFERRED, REPRIORITIZE_PROMPT, &payload, 300)?;
+        parse_weights(&value).ok_or(AssistFailure::AllModelsFailed)
+    }
+
+    /// Use 8: plain-language success estimate + suggested budget.
+    pub fn estimate(
+        &mut self,
+        stats: &WordlistStats,
+        measured_rate_per_sec: u64,
+    ) -> Result<(String, u64), AssistFailure> {
+        let request = EstimateRequest {
+            source_size: stats.valid_candidates,
+            pattern_class_counts: stats.pattern_class_counts.clone(),
+            measured_rate_per_sec,
+        };
+        let payload = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
+        let value = self.call_json(REASONING_PREFERRED, ESTIMATE_PROMPT, &payload, 300)?;
+        let text = value
+            .get("text")
+            .and_then(|t| t.as_str())
+            .and_then(validate_explanation)
+            .ok_or(AssistFailure::AllModelsFailed)?;
+        let budget = value
+            .get("suggested_budget")
+            .and_then(|b| b.as_u64())
+            .unwrap_or(0)
+            .min(10_000_000);
+        Ok((text, budget))
+    }
 }
 
-/// Extract and validate the explanation from a chat-completions
-/// response. Model output is untrusted: length cap, no empty text,
-/// and nothing that labels the feature reaches the user.
-fn parse_explanation(body: &str) -> Option<String> {
+/// Extract message content from a chat-completions response.
+fn extract_content(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    let content = value
+    value
         .get("choices")?
         .get(0)?
         .get("message")?
         .get("content")?
-        .as_str()?;
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Validate plain-language output. Model output is untrusted: length
+/// cap, no empty text, nothing that labels the feature.
+fn validate_explanation(content: &str) -> Option<String> {
     let text: String = content.trim().chars().take(MAX_EXPLANATION_CHARS).collect();
     if text.is_empty() || labels_the_feature(&text) {
         return None;
     }
     Some(text)
+}
+
+/// Allowlisted payload for uses 1+7: aggregates + optional SSID.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct StrategyRequest {
+    pub ssid: Option<String>,
+    pub total_candidates: u64,
+    pub valid_candidates: u64,
+    pub length_histogram: BTreeMap<String, u64>,
+    pub pattern_class_counts: BTreeMap<String, u64>,
+}
+
+impl StrategyRequest {
+    pub fn new(stats: &WordlistStats, ssid: Option<&str>) -> Self {
+        Self {
+            ssid: ssid.map(str::to_string),
+            total_candidates: stats.total_candidates,
+            valid_candidates: stats.valid_candidates,
+            length_histogram: stats.length_histogram.clone(),
+            pattern_class_counts: stats.pattern_class_counts.clone(),
+        }
+    }
+}
+
+/// Allowlisted payload for use 2.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct GenerationRequest {
+    pub ssid: Option<String>,
+    pub locale_hint: String,
+    pub budget: u64,
+}
+
+/// Allowlisted payload for uses 3+6: aggregates only, no base words.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct RulesRequest {
+    pub length_histogram: BTreeMap<String, u64>,
+    pub pattern_class_counts: BTreeMap<String, u64>,
+    pub mutation_budget: u64,
+    pub fragment_budget: u64,
+}
+
+impl RulesRequest {
+    pub fn new(stats: &WordlistStats) -> Self {
+        Self {
+            length_histogram: stats.length_histogram.clone(),
+            pattern_class_counts: stats.pattern_class_counts.clone(),
+            mutation_budget: crate::candidates::MAX_MUTATED as u64,
+            fragment_budget: crate::candidates::MAX_COMBINED as u64,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ClusterShapePayload {
+    pub pattern_class: String,
+    pub length: u64,
+    pub count: u64,
+}
+
+/// Allowlisted payload for use 4: cluster shapes only, no strings.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DedupRequest {
+    pub clusters: Vec<ClusterShapePayload>,
+}
+
+/// Allowlisted payload for use 5: failure counts by pattern class.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ReprioritizeRequest {
+    pub pattern_failure_counts: BTreeMap<String, u64>,
+}
+
+/// Allowlisted payload for use 8.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct EstimateRequest {
+    pub source_size: u64,
+    pub pattern_class_counts: BTreeMap<String, u64>,
+    pub measured_rate_per_sec: u64,
+}
+
+const STRATEGY_PROMPT: &str = "Tu aides à ordonner des candidats de mot de passe Wi-Fi à partir de statistiques agrégées et, si fourni, du nom du réseau. Réponds uniquement en JSON: {\"weights\":{\"lower_alpha\":0,\"upper_alpha\":0,\"mixed_alpha\":0,\"digits\":0,\"lower_alnum\":0,\"mixed_alnum\":0,\"with_symbol\":0,\"date_like\":0},\"preferred_lengths\":[8,9,10]}. Poids entre -100 et 100 selon la probabilité humaine réelle. Aucun autre texte.";
+const GENERATION_PROMPT: &str = "Génère des candidats de mot de passe Wi-Fi plausibles choisis par des humains, en tenant compte du nom du réseau si fourni et du contexte francophone: prénoms, mots courants, dates, suffixes chiffres et symboles. Chaque candidat: 8 à 63 caractères imprimables. Réponds uniquement en JSON: {\"candidates\":[\"...\"]}. Respecte le budget demandé. Aucun autre texte.";
+const RULES_PROMPT: &str = "Choisis des règles de mutation et un plan de combinaison à partir de statistiques agrégées. Règles possibles: capitalize, upper, lower, leet, append_digit, append_year, append_bang, append_123. Réponds uniquement en JSON: {\"mutation_rules\":[\"capitalize\"],\"fragment_plan\":{\"word_digits\":40,\"word_year\":30,\"word_symbol\":20,\"word_word\":10}}. Proportions entre 0 et 100. Aucun autre texte.";
+const DEDUP_PROMPT: &str = "Voici des formes de quasi-doublons (classe de motif, longueur, nombre). Classe-les de la plus probable à la moins probable pour un mot de passe humain. Réponds uniquement en JSON: {\"preferred_shapes\":[\"lower_alnum:9\"]}. Utilise uniquement les formes fournies, au format classe:longueur. Aucun autre texte.";
+const REPRIORITIZE_PROMPT: &str = "Voici le nombre d'échecs par classe de motif. Donne de nouveaux poids entre -100 et 100: les classes épuisées baissent, les autres remontent. Réponds uniquement en JSON: {\"weights\":{\"lower_alpha\":0,\"upper_alpha\":0,\"mixed_alpha\":0,\"digits\":0,\"lower_alnum\":0,\"mixed_alnum\":0,\"with_symbol\":0,\"date_like\":0}}. Aucun autre texte.";
+const ESTIMATE_PROMPT: &str = "Estime en français simple, en 2 phrases maximum, les chances et la durée d'un essai de candidats à partir de la taille et des classes de motifs. Ne mentionne ni modèle, ni intelligence artificielle, ni fournisseur. Réponds uniquement en JSON: {\"text\":\"...\",\"suggested_budget\":100000}. Aucun autre texte hors JSON.";
+
+fn json_u8(value: &serde_json::Value, key: &str) -> u8 {
+    value
+        .get(key)
+        .and_then(|v| v.as_u64())
+        .map(|v| v.min(100) as u8)
+        .unwrap_or(0)
+}
+
+fn parse_weights(value: &serde_json::Value) -> Option<BTreeMap<String, i32>> {
+    let weights = value.get("weights")?.as_object()?;
+    let parsed: BTreeMap<String, i32> = weights
+        .iter()
+        .filter(|(class, _)| crate::candidates::PATTERN_CLASSES.contains(&class.as_str()))
+        .filter_map(|(class, weight)| {
+            weight
+                .as_i64()
+                .map(|w| (class.clone(), w.clamp(-100, 100) as i32))
+        })
+        .collect();
+    if parsed.is_empty() {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
+fn parse_rubric(value: &serde_json::Value) -> Option<Rubric> {
+    let weights = parse_weights(value)?;
+    let preferred_lengths = value
+        .get("preferred_lengths")
+        .and_then(|l| l.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.as_u64())
+                .map(|len| len as usize)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(
+        Rubric {
+            weights,
+            preferred_lengths,
+        }
+        .sanitized(),
+    )
 }
 
 fn labels_the_feature(text: &str) -> bool {
@@ -877,6 +1216,117 @@ mod tests {
         });
         assert_eq!(decision, KeyDecision::Available);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn stats() -> WordlistStats {
+        WordlistStats::from_candidates(&[
+            b"canary-wordlist-secret".to_vec(),
+            b"pass1234".to_vec(),
+            b"Password1".to_vec(),
+            b"password1".to_vec(),
+        ])
+    }
+
+    #[test]
+    fn candidate_calls_parse_and_never_send_wordlist() {
+        let mut assist = assist(vec![
+            (
+                200,
+                &ok_body(r#"{"weights":{"lower_alnum":60,"bogus":99},"preferred_lengths":[8,9]}"#),
+            ),
+            (200, &ok_body(r#"{"candidates":["soleil2026","short"]}"#)),
+            (
+                200,
+                &ok_body(
+                    r#"{"mutation_rules":["capitalize","rm -rf"],"fragment_plan":{"word_digits":50,"word_year":50}}"#,
+                ),
+            ),
+            (
+                200,
+                &ok_body(r#"{"preferred_shapes":["lower_alnum:9","unknown:1"]}"#),
+            ),
+            (200, &ok_body(r#"{"weights":{"digits":-80}}"#)),
+            (
+                200,
+                &ok_body(r#"{"text":"Environ une minute.","suggested_budget":5000}"#),
+            ),
+        ]);
+        let stats = stats();
+        let rubric = assist.candidate_strategy(&stats, Some("Maison")).unwrap();
+        assert_eq!(rubric.weights["lower_alnum"], 60);
+        assert!(!rubric.weights.contains_key("bogus"));
+        let generated = assist.generate_candidates(Some("Maison"), 100).unwrap();
+        assert_eq!(generated.len(), 2);
+        let (rules, plan) = assist.candidate_rules(&stats).unwrap();
+        assert_eq!(rules, vec![MutationRule::Capitalize]);
+        assert_eq!(plan.word_digits, 50);
+        let shapes =
+            crate::candidates::cluster_shapes(&[b"Password1".to_vec(), b"password1".to_vec()], 64);
+        assert_eq!(
+            assist.adjudicate_dedup(&shapes).unwrap(),
+            vec!["lower_alnum:9".to_string()]
+        );
+        let weights = assist
+            .reprioritize(&BTreeMap::from([("digits".into(), 900u64)]))
+            .unwrap();
+        assert_eq!(weights["digits"], -80);
+        let (text, budget) = assist.estimate(&stats, 1_400).unwrap();
+        assert!(text.contains("minute"));
+        assert_eq!(budget, 5_000);
+        // Canary: no wordlist content, no key in any payload. SSID is
+        // allowed only in strategy/generation payloads (D2).
+        for (index, body) in assist.transport.seen_bodies.borrow().iter().enumerate() {
+            assert!(
+                !body.contains("canary-wordlist-secret"),
+                "leak in call {index}"
+            );
+            assert!(!body.contains(CANARY_KEY), "key leak in call {index}");
+            if index > 1 {
+                assert!(!body.contains("Maison"), "SSID leak in call {index}");
+            }
+        }
+        // Preferred models: strategy/generation 1, rules 3, dedup 5,
+        // reprioritize/estimate 2 (design §7).
+        let seen = assist.transport.seen_models.borrow();
+        assert_eq!(seen[0], MODEL_CHAIN[0]);
+        assert_eq!(seen[2], MODEL_CHAIN[2]);
+        assert_eq!(seen[3], MODEL_CHAIN[4]);
+        assert_eq!(seen[4], MODEL_CHAIN[1]);
+    }
+
+    #[test]
+    fn candidate_payload_keys_match_allowlist() {
+        let stats = stats();
+        let value = serde_json::to_value(StrategyRequest::new(&stats, None)).unwrap();
+        let keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "length_histogram",
+                "pattern_class_counts",
+                "ssid",
+                "total_candidates",
+                "valid_candidates"
+            ]
+        );
+        let value = serde_json::to_value(RulesRequest::new(&stats)).unwrap();
+        assert!(!value.to_string().contains("canary"));
+    }
+
+    #[test]
+    fn malformed_candidate_json_falls_back() {
+        let mut assist = assist(vec![
+            (200, &ok_body("pas du json")),
+            (200, &ok_body(r#"{"weights":{"digits":10}}"#)),
+        ]);
+        let rubric = assist.candidate_strategy(&stats(), None).unwrap();
+        assert_eq!(rubric.weights["digits"], 10);
+        assert_eq!(assist.transport.seen_models.borrow().len(), 2);
     }
 
     #[test]
