@@ -400,6 +400,14 @@ fn run_crack(
             return false;
         }
 
+        // Extraction-phase snapshots only carry the cancellation check;
+        // the testing display starts at the first testing snapshot.
+        if matches!(
+            progress.phase,
+            crate::engine::ProgressPhase::Extracting { .. }
+        ) {
+            return true;
+        }
         let now_ms = u64::try_from(callback_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if !callback_started_testing.swap(true, Ordering::Relaxed) {
             callback_last_progress_ms.store(now_ms, Ordering::Relaxed);
