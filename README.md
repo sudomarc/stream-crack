@@ -90,6 +90,7 @@ docs/FORMATS.md.
 - Mask syntax: docs/MASK_SYNTAX.md
 - Supported formats: docs/FORMATS.md
 - Threat model: docs/THREAT_MODEL.md
+- Resumable jobs design (#49): docs/design/resumable_jobs.md
 - Testing strategy: docs/TESTING.md
 - Contributing: CONTRIBUTING.md
 - Security: SECURITY.md
