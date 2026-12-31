@@ -24,6 +24,8 @@ OPTIONS:
         --checkpoint <FILE>  Save resumable job state to FILE (explicit path, no default)
         --resume             Resume from the --checkpoint file (required to exist)
         --fresh              Discard any existing --checkpoint file and start over
+        --replace-saved-key  Replace the saved access key (asked once at first startup)
+        --remove-saved-key   Remove the saved access key and continue without
     -o, --output <FILE>      Export a sanitized JSON report
         --max-file-size <N>  Maximum capture size in bytes
         --max-memory <N>     Maximum memory budget in bytes
@@ -44,7 +46,7 @@ LEGACY TOKENS: ?l lowercase, ?u uppercase, ?d digits, ?s symbols, ?a all, ?? lit
 EXAMPLE:
     streamcrack -c --charset '[a-z,0-9]' --length 8-12 capture.pcap
 
-Captures: PCAP/PCAPNG (either byte order), Ethernet/raw 802.11/radiotap frames. Descriptor versions 1 (TKIP), 2 (CCMP) and 3 (AES-CMAC) are verifiable; other versions and 802.11r are named as unsupported. Exit status 0 means found (or inspection ok); NOT FOUND/INCOMPLETE/NO USABLE HANDSHAKE/ABORTED/errors exit 1. Verification is parallel: in-flight candidates finish after a match, so the tested count can exceed the password position. Search is capped at 10,000,000 tested candidates. The final status distinguishes a match, exhausted candidates, a reached limit, and a missing handshake. Large spaces may remain incomplete. Progress refreshes every second with the tested count, speed, and elapsed time. Ctrl+C or SIGTERM stops gracefully, saves the checkpoint if --checkpoint was given, and reports ABORTED; a second Ctrl+C exits immediately (130) keeping the previous checkpoint. With --checkpoint, job state (non-secret counters, offsets and SHA-256 identity hashes only) is saved every 50,000 candidates or 30 s, on abort, and at handshake transitions; re-run with the same capture/source options plus --checkpoint <FILE> --resume to continue without retesting completed candidates. An existing checkpoint without --resume or --fresh is an error; --fresh discards it. Found and exhausted jobs delete the checkpoint; a reached candidate limit keeps it. \"NO RECENT PROGRESS\" means no candidate has completed in five seconds; it does not prove a deadlock. Processing is local and offline.
+Captures: PCAP/PCAPNG (either byte order), Ethernet/raw 802.11/radiotap frames. Descriptor versions 1 (TKIP), 2 (CCMP) and 3 (AES-CMAC) are verifiable; other versions and 802.11r are named as unsupported. Exit status 0 means found (or inspection ok); NOT FOUND/INCOMPLETE/NO USABLE HANDSHAKE/ABORTED/errors exit 1. Verification is parallel: in-flight candidates finish after a match, so the tested count can exceed the password position. Search is capped at 10,000,000 tested candidates. The final status distinguishes a match, exhausted candidates, a reached limit, and a missing handshake. Large spaces may remain incomplete. Progress refreshes every second with the tested count, speed, and elapsed time. Ctrl+C or SIGTERM stops gracefully, saves the checkpoint if --checkpoint was given, and reports ABORTED; a second Ctrl+C exits immediately (130) keeping the previous checkpoint. With --checkpoint, job state (non-secret counters, offsets and SHA-256 identity hashes only) is saved every 50,000 candidates or 30 s, on abort, and at handshake transitions; re-run with the same capture/source options plus --checkpoint <FILE> --resume to continue without retesting completed candidates. An existing checkpoint without --resume or --fresh is an error; --fresh discards it. Found and exhausted jobs delete the checkpoint; a reached candidate limit keeps it. \"NO RECENT PROGRESS\" means no candidate has completed in five seconds; it does not prove a deadlock. Verification is local. Optional plain-language help, if you saved a key at first startup, sends only limited statistics to NVIDIA; without a key nothing leaves the machine and everything works as before.
 ";
 
 const MASK_HELP: &str = "MASK SYNTAX
@@ -80,6 +82,8 @@ pub struct Cli {
     pub checkpoint: Option<PathBuf>,
     pub resume: bool,
     pub fresh: bool,
+    pub replace_saved_key: bool,
+    pub remove_saved_key: bool,
 }
 
 impl Cli {
@@ -104,6 +108,8 @@ impl Cli {
         let mut checkpoint: Option<PathBuf> = None;
         let mut resume = false;
         let mut fresh = false;
+        let mut replace_saved_key = false;
+        let mut remove_saved_key = false;
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -159,6 +165,8 @@ impl Cli {
                 s if s.starts_with("--checkpoint=") => checkpoint = Some(PathBuf::from(&s[13..])),
                 "--resume" => resume = true,
                 "--fresh" => fresh = true,
+                "--replace-saved-key" => replace_saved_key = true,
+                "--remove-saved-key" => remove_saved_key = true,
                 s if s.starts_with('-') => {
                     return Err(format!("unrecognized argument: {arg}"));
                 }
@@ -171,7 +179,24 @@ impl Cli {
             }
         }
 
-        let input = input.ok_or_else(|| "missing input FILE".to_string())?;
+        // Saved-key actions run alone, without a capture file.
+        if replace_saved_key && remove_saved_key {
+            return Err(
+                "--replace-saved-key and --remove-saved-key cannot be combined".to_string(),
+            );
+        }
+        if (replace_saved_key || remove_saved_key)
+            && (input.is_some() || crack || tui || output.is_some() || checkpoint.is_some())
+        {
+            return Err(
+                "saved-key actions run alone, without a capture file or other modes".to_string(),
+            );
+        }
+        let input = match input {
+            Some(input) => input,
+            None if replace_saved_key || remove_saved_key => PathBuf::new(),
+            None => return Err("missing input FILE".to_string()),
+        };
         let inline_charset = charset.is_some() || length.is_some();
         if inline_charset && (charset.is_none() || length.is_none()) {
             return Err("--charset and --length must be used together".to_string());
@@ -242,6 +267,8 @@ impl Cli {
             checkpoint,
             resume,
             fresh,
+            replace_saved_key,
+            remove_saved_key,
         })
     }
 
@@ -449,6 +476,23 @@ mod tests {
                 "--resume",
                 "--fresh",
             ],
+        ] {
+            assert!(
+                Cli::parse_from(args.into_iter().map(String::from).collect::<Vec<_>>()).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn parsing_accepts_saved_key_actions_alone_only() {
+        let cli = Cli::parse_from(vec!["--remove-saved-key".into()]).unwrap();
+        assert!(cli.remove_saved_key);
+        let cli = Cli::parse_from(vec!["--replace-saved-key".into()]).unwrap();
+        assert!(cli.replace_saved_key);
+        for args in [
+            vec!["--replace-saved-key", "--remove-saved-key"],
+            vec!["capture.pcap", "--remove-saved-key"],
+            vec!["--remove-saved-key", "--crack"],
         ] {
             assert!(
                 Cli::parse_from(args.into_iter().map(String::from).collect::<Vec<_>>()).is_err()

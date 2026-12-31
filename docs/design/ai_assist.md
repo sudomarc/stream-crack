@@ -1,9 +1,11 @@
 # Backend AI Assist (NVIDIA NIM) — Design (#74)
 
-Status: **design only, not implemented.** Decisions in §11 are open for
-Patrick. Nothing in this document authorizes sending real capture data,
-real candidates, or a real API key anywhere; implementation tests are
-synthetic with mocked endpoints.
+Status: **thin first slice implemented** (decision D5: client + key
+lifecycle + use 9); the remaining uses in §7 are not implemented yet.
+Decisions D1–D5 in §11 were approved 2026-12-31. Nothing in this
+document authorizes sending real capture data, real candidates, or a
+real API key anywhere; implementation tests are synthetic with mocked
+endpoints.
 
 ## 1. Where we start (verified on `main` cc38b87)
 

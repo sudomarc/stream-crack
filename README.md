@@ -84,7 +84,17 @@ is 0 only when the password is found (or an inspection/TUI run succeeds);
 NOT FOUND, INCOMPLETE, NO USABLE HANDSHAKE, ABORTED, and errors exit 1. Run
 `streamcrack --help` for all options and `streamcrack --help-mask` for the mask
 syntax guide. Only audit networks and captures you own or are authorized to
-assess; all processing is local and offline.
+assess; verification is local.
+
+At first startup the tool asks once whether to save an access key for
+optional plain-language help (for example, explaining why a capture has
+no usable handshake). With a key, only limited statistics — diagnostic
+codes and aggregate counts, never the capture, never a found password,
+never your files — are sent to NVIDIA. Without a key, or in a build made
+with `--no-default-features`, nothing leaves the machine and everything
+works exactly as before. `--replace-saved-key` and `--remove-saved-key`
+manage the saved key; it is stored in the OS keyring where available,
+otherwise in a 0600 file in the user config directory.
 
 Supported 4-way handshakes, by EAPOL-Key descriptor version: version 1
 (WPA/TKIP, HMAC-MD5 MIC, descriptor type 254 or 2), version 2 (WPA2/CCMP,
