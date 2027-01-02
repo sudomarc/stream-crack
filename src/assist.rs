@@ -22,6 +22,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::candidates::{ClusterShape, FragmentPlan, MutationRule, Rubric, WordlistStats};
+use crate::diagnostics::CaptureDiagnostics;
 use crate::domain::{CaptureSummary, DiagnosticKind};
 
 /// NIM OpenAI-compatible chat completions endpoint.
@@ -77,6 +78,9 @@ pub const UI_STRINGS: &[&str] = &[
     "Préparation…",
     "Estimation :",
     "Candidats préparés :",
+    "Réseaux observés, du plus faible au plus solide :",
+    "Connexions observées :",
+    "Points d'attention :",
 ];
 
 /// A saved access key. `Debug` never prints it; bytes are overwritten
@@ -777,6 +781,38 @@ impl<T: Transport> Assist<T> {
             .min(10_000_000);
         Ok((text, budget))
     }
+    /// Uses 10-12 in one budgeted call: phrase the locally computed
+    /// handshake labels/times, anomalies, and network ranking. Local
+    /// detection already happened; this only words it.
+    pub fn capture_insight(
+        &mut self,
+        request: &CaptureInsightRequest,
+    ) -> Result<String, AssistFailure> {
+        let payload = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
+        self.call_validated(
+            STRATEGY_PREFERRED,
+            CAPTURE_INSIGHT_PROMPT,
+            &payload,
+            400,
+            validate_explanation,
+        )
+    }
+
+    /// Use 13: explain an exhausted search and suggest a next
+    /// strategy, from job statistics only.
+    pub fn explain_not_found(
+        &mut self,
+        request: &NotFoundRequest,
+    ) -> Result<String, AssistFailure> {
+        let payload = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
+        self.call_validated(
+            REASONING_PREFERRED,
+            NOT_FOUND_PROMPT,
+            &payload,
+            400,
+            validate_explanation,
+        )
+    }
 }
 
 /// Extract message content from a chat-completions response.
@@ -877,6 +913,111 @@ pub struct EstimateRequest {
     pub pattern_class_counts: BTreeMap<String, u64>,
     pub measured_rate_per_sec: u64,
 }
+
+/// Allowlisted payload for uses 10-12. SSIDs may leave for the
+/// ranking (use 12, decision D2); MACs never do (local labels only),
+/// and no handshake material has a field here.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct CaptureInsightRequest {
+    pub networks: Vec<NetworkInsightPayload>,
+    pub handshakes: Vec<HandshakeInsightPayload>,
+    pub anomalies: Vec<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct NetworkInsightPayload {
+    pub label: String,
+    pub ssid: Option<String>,
+    pub security: String,
+    pub score: u8,
+    pub reasons: Vec<String>,
+    pub wps_advertised: bool,
+    pub pmf: String,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct HandshakeInsightPayload {
+    pub ap_label: String,
+    pub sta_label: String,
+    pub messages: Vec<String>,
+    pub descriptor_versions: Vec<u16>,
+    pub complete: bool,
+    pub pmkid_present: bool,
+    /// Seconds after capture start, only when the format's unit is
+    /// known (PCAP microseconds); never an absolute timestamp.
+    pub first_offset_seconds: Option<u64>,
+}
+
+impl CaptureInsightRequest {
+    pub fn from_diagnostics(
+        diagnostics: &CaptureDiagnostics,
+        timestamps_are_microseconds: bool,
+    ) -> Self {
+        Self {
+            networks: diagnostics
+                .networks
+                .iter()
+                .take(32)
+                .map(|net| NetworkInsightPayload {
+                    label: net.label.clone(),
+                    ssid: net.ssid.clone(),
+                    security: net.security.clone(),
+                    score: net.score,
+                    reasons: net.reasons.clone(),
+                    wps_advertised: net.wps_advertised,
+                    pmf: net.pmf.clone(),
+                })
+                .collect(),
+            handshakes: diagnostics
+                .handshakes
+                .iter()
+                .take(32)
+                .map(|hs| HandshakeInsightPayload {
+                    ap_label: hs.ap_label.clone(),
+                    sta_label: hs.sta_label.clone(),
+                    messages: hs.messages.clone(),
+                    descriptor_versions: hs.descriptor_versions.clone(),
+                    complete: hs.complete,
+                    pmkid_present: hs.pmkid_present,
+                    first_offset_seconds: if timestamps_are_microseconds {
+                        diagnostics
+                            .first_timestamp
+                            .map(|first| hs.first_timestamp.saturating_sub(first) / 1_000_000)
+                    } else {
+                        None
+                    },
+                })
+                .collect(),
+            anomalies: diagnostics.anomalies.clone(),
+        }
+    }
+}
+
+/// Allowlisted payload for use 13: job statistics only. No candidate
+/// string, no SSID (use 13 is not in the SSID list), no file path.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct NotFoundRequest {
+    pub tested: u64,
+    pub handshakes_tested: u64,
+    pub source_kind: String,
+}
+
+impl NotFoundRequest {
+    pub fn new(tested: u64, handshakes_tested: usize, source_kind: &str) -> Self {
+        let source_kind = match source_kind {
+            "wordlist" | "mask" | "charset" | "stdin" => source_kind,
+            _ => "unknown",
+        };
+        Self {
+            tested,
+            handshakes_tested: handshakes_tested as u64,
+            source_kind: source_kind.to_string(),
+        }
+    }
+}
+
+const CAPTURE_INSIGHT_PROMPT: &str = "Tu expliques en français simple, en 4 phrases maximum, ce qu'une capture montre: réseaux classés du plus faible au plus solide, connexions observées avec leurs étiquettes locales, points d'attention. Donne ensuite une seule prochaine étape concrète. Ne mentionne ni modèle, ni intelligence artificielle, ni fournisseur. N'invente aucun chiffre ni aucun nom absent des données.";
+const NOT_FOUND_PROMPT: &str = "Tu expliques en français simple, en 3 phrases maximum, pourquoi une recherche de mot de passe Wi-Fi autorisée n'a rien trouvé, à partir du nombre de candidats testés, du nombre de connexions et du type de source. Suggère une seule prochaine stratégie concrète. Ne mentionne ni modèle, ni intelligence artificielle, ni fournisseur. N'invente aucun chiffre absent des données.";
 
 const STRATEGY_PROMPT: &str = "Tu aides à ordonner des candidats de mot de passe Wi-Fi à partir de statistiques agrégées et, si fourni, du nom du réseau. Réponds uniquement en JSON: {\"weights\":{\"lower_alpha\":0,\"upper_alpha\":0,\"mixed_alpha\":0,\"digits\":0,\"lower_alnum\":0,\"mixed_alnum\":0,\"with_symbol\":0,\"date_like\":0},\"preferred_lengths\":[8,9,10]}. Poids entre -100 et 100 selon la probabilité humaine réelle. Aucun autre texte.";
 const GENERATION_PROMPT: &str = "Génère des candidats de mot de passe Wi-Fi plausibles choisis par des humains, en tenant compte du nom du réseau si fourni et du contexte francophone: prénoms, mots courants, dates, suffixes chiffres et symboles. Chaque candidat: 8 à 63 caractères imprimables. Réponds uniquement en JSON: {\"candidates\":[\"...\"]}. Respecte le budget demandé. Aucun autre texte.";
@@ -1334,5 +1475,80 @@ mod tests {
         for text in UI_STRINGS {
             assert!(!labels_the_feature(text), "labelled string: {text}");
         }
+    }
+    #[test]
+    fn capture_insight_payload_has_labels_ssid_no_mac_no_canary() {
+        use crate::diagnostics::{CaptureDiagnostics, HandshakeDiagnostic, NetworkDiagnostic};
+        let diagnostics = CaptureDiagnostics {
+            networks: vec![NetworkDiagnostic {
+                label: "réseau A".to_string(),
+                ssid: Some("Maison".to_string()),
+                security: "wpa2".to_string(),
+                score: 35,
+                reasons: vec!["wps".to_string()],
+                wps_advertised: true,
+                pmf: "absent".to_string(),
+                akm_codes: vec!["psk".to_string()],
+                cipher_codes: vec!["ccmp".to_string()],
+                announcements: 3,
+            }],
+            handshakes: vec![HandshakeDiagnostic {
+                ap_label: "réseau A".to_string(),
+                sta_label: "appareil A".to_string(),
+                ssid: Some("Maison".to_string()),
+                messages: vec!["M1".to_string(), "M2".to_string()],
+                descriptor_versions: vec![2],
+                complete: true,
+                pmkid_present: true,
+                first_timestamp: 3_000_000,
+                last_timestamp: 3_100_000,
+            }],
+            anomalies: vec!["pmkid_present".to_string(), "wps_advertised".to_string()],
+            first_timestamp: Some(1_000_000),
+        };
+        let request = CaptureInsightRequest::from_diagnostics(&diagnostics, true);
+        let payload = serde_json::to_string(&request).unwrap();
+        assert!(payload.contains("Maison")); // use 12 SSID allowed (D2)
+        assert!(payload.contains("réseau A"));
+        assert!(!payload.contains("AA:BB"));
+        assert!(!payload.contains(CANARY_KEY));
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        assert_eq!(keys, ["anomalies", "handshakes", "networks"]);
+        assert_eq!(value["handshakes"][0]["first_offset_seconds"], 2);
+
+        let mut assist = assist(vec![(
+            200,
+            &ok_body("Le réseau Maison est le plus faible."),
+        )]);
+        let text = assist.capture_insight(&request).unwrap();
+        assert!(text.contains("Maison"));
+        assert_eq!(
+            assist.transport.seen_models.borrow().as_slice(),
+            [MODEL_CHAIN[STRATEGY_PREFERRED]]
+        );
+        assert!(!assist.transport.seen_bodies.borrow()[0].contains(CANARY_KEY));
+    }
+
+    #[test]
+    fn not_found_payload_is_stats_only_and_sanitizes_source() {
+        let request = NotFoundRequest::new(12_345, 2, "/home/user/secret-wordlist.txt");
+        assert_eq!(request.source_kind, "unknown");
+        let payload = serde_json::to_string(&request).unwrap();
+        assert!(!payload.contains("secret"));
+        let mut assist = assist(vec![(200, &ok_body("La liste était trop courte."))]);
+        let text = assist
+            .explain_not_found(&NotFoundRequest::new(12_345, 2, "wordlist"))
+            .unwrap();
+        assert!(text.contains("courte"));
+        assert_eq!(
+            assist.transport.seen_models.borrow().as_slice(),
+            [MODEL_CHAIN[REASONING_PREFERRED]]
+        );
     }
 }

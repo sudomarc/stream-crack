@@ -1,7 +1,12 @@
 # Backend AI Assist (NVIDIA NIM) — Design (#74)
 
-Status: **thin first slice (use 9) and slice 1 candidates (uses
-1-8) implemented**; slices 2-5 in §7 are not implemented yet. Slice 1
+Status: **thin first slice (use 9), slice 1 candidates (uses 1-8),
+and slice 2 capture diagnostics (uses 10-13) implemented**; slices
+3-5 in §7 are not implemented yet. Slice 2 notes: detection and
+ranking are local and print without a key; uses 10-12 share one
+budgeted phrasing call, use 13 is one call after an exhausted
+search; relative times are seconds only for PCAP (PCAPNG ticks stay
+unresolved rather than inventing a unit). Slice 1
 notes: preparation applies to wordlist sources without
 `--checkpoint` (a materialized ordering is not reproducible across
 runs, so resumable jobs keep the plain source and exact identity);

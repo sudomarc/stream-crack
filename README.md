@@ -88,8 +88,9 @@ assess; verification is local.
 
 At first startup the tool asks once whether to save an access key for
 optional plain-language help (for example, explaining why a capture has
-no usable handshake, or preparing a wordlist job by ordering and
-extending its candidates). With a key, only limited statistics —
+no usable handshake, preparing a wordlist job by ordering and
+extending its candidates, phrasing the capture diagnostics described
+below, or explaining an exhausted search). With a key, only limited statistics —
 diagnostic codes, aggregate counts, pattern shapes, and the network
 name when `--ssid` is given; never the capture, never a found password,
 never your files or wordlist contents — are sent to NVIDIA. Candidate
@@ -99,6 +100,12 @@ with `--no-default-features`, nothing leaves the machine and everything
 works exactly as before. `--replace-saved-key` and `--remove-saved-key`
 manage the saved key; it is stored in the OS keyring where available,
 otherwise in a 0600 file in the user config directory.
+
+Inspection also prints local capture diagnostics, computed on-device:
+announced networks ranked weakest-first by advertised security,
+anomalies such as PMKID presence, WPS, or TKIP, and observed
+connections with local labels (never MAC addresses) and relative
+times. This part needs no key and sends nothing.
 
 Supported 4-way handshakes, by EAPOL-Key descriptor version: version 1
 (WPA/TKIP, HMAC-MD5 MIC, descriptor type 254 or 2), version 2 (WPA2/CCMP,
