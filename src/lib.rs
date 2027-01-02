@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod assist;
+pub mod candidates;
 pub mod capture;
 #[path = "engine/charset.rs"]
 pub mod charset;
@@ -38,6 +39,7 @@ pub use domain::{
 };
 pub use engine::{
     CandidatePosition, CandidateSource, CrackConfig, CrackEngine, CrackOutcome, JobControl,
-    JobSnapshot, MaskSource, ProgressPhase, ResumeState, StdinSource, WordlistSource,
+    JobSnapshot, MaskSource, MaterializedSource, ProgressPhase, ResumeState, StdinSource,
+    WordlistSource,
 };
 pub use error::{Error, Result};

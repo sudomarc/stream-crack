@@ -1429,6 +1429,85 @@ impl CandidateSource for StdinSource {
     }
 }
 
+/// Materialized candidate source: a concrete deterministic list
+/// prepared before the run (assist slice 1, design #74). Positions
+/// are ordinals, reset/seek are exact, and the engine treats it like
+/// any other source; no network ever happens inside verification.
+pub struct MaterializedSource {
+    candidates: Vec<Vec<u8>>,
+    index: usize,
+}
+
+impl MaterializedSource {
+    pub fn new(candidates: Vec<Vec<u8>>) -> Self {
+        Self {
+            candidates,
+            index: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.candidates.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.candidates.is_empty()
+    }
+}
+
+impl CandidateSource for MaterializedSource {
+    fn next(&mut self) -> Result<Option<Vec<u8>>, io::Error> {
+        let candidate = self.candidates.get(self.index).cloned();
+        if candidate.is_some() {
+            self.index += 1;
+        }
+        Ok(candidate)
+    }
+
+    fn remaining_hint(&self) -> u64 {
+        (self.candidates.len() - self.index) as u64
+    }
+
+    fn reset(&mut self) -> Result<(), io::Error> {
+        self.index = 0;
+        Ok(())
+    }
+
+    fn position(&self) -> Option<CandidatePosition> {
+        Some(CandidatePosition::Ordinal(self.index as u64))
+    }
+
+    fn seek_to(&mut self, position: CandidatePosition) -> Result<(), io::Error> {
+        let CandidatePosition::Ordinal(ordinal) = position else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "materialized source requires an ordinal position",
+            ));
+        };
+        if ordinal > self.candidates.len() as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "materialized ordinal exceeds candidate count",
+            ));
+        }
+        self.index = ordinal as usize;
+        Ok(())
+    }
+}
+
+impl BatchedCandidateSource for MaterializedSource {
+    fn next_batch(&mut self, batch_size: usize) -> Result<Vec<Vec<u8>>, io::Error> {
+        let end = (self.index + batch_size).min(self.candidates.len());
+        let batch = self.candidates[self.index..end].to_vec();
+        self.index = end;
+        Ok(batch)
+    }
+
+    fn exact_total(&self) -> Option<u64> {
+        Some(self.candidates.len() as u64)
+    }
+}
+
 /// Brute-force mask source.
 ///
 /// Mask semantics (hashcat-compatible subset):

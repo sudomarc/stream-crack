@@ -131,6 +131,63 @@ mod assist_app {
         }
     }
 
+    /// Slice 1 (uses 1-8): prepare a materialized candidate source
+    /// before the job. Every remote call degrades independently; if
+    /// preparation is impossible (no key, wordlist over the
+    /// materialization cap, all calls failed) the caller streams the
+    /// wordlist in file order exactly as before. Never used with
+    /// --checkpoint: a materialized ordering is not reproducible
+    /// across runs, so resumable jobs keep the plain source and its
+    /// exact identity (design #49/#74).
+    pub fn prepare_candidates(
+        facade: &mut Option<Facade>,
+        wordlist: &std::path::Path,
+        ssid: Option<&str>,
+    ) -> Option<crate::engine::MaterializedSource> {
+        use crate::candidates::{
+            MAX_COMBINED, MAX_GENERATED, MAX_MATERIALIZED, MAX_MUTATED, MaterializeInput,
+            WordlistStats, apply_mutations, base_words, cluster_shapes, combine_fragments,
+            materialize, read_wordlist_capped, validate_generated,
+        };
+        let facade = facade.as_mut()?;
+        if !facade.has_key() {
+            return None;
+        }
+        let wordlist = read_wordlist_capped(wordlist, MAX_MATERIALIZED).ok()??;
+        if wordlist.is_empty() {
+            return None;
+        }
+        eprintln!("Préparation…");
+        let stats = WordlistStats::from_candidates(&wordlist);
+        let rubric = facade.candidate_strategy(&stats, ssid).unwrap_or_default();
+        let generated = facade
+            .generate_candidates(ssid, MAX_GENERATED)
+            .map(|raw| validate_generated(raw, MAX_GENERATED))
+            .unwrap_or_default();
+        let (rules, plan) = facade.candidate_rules(&stats).unwrap_or_default();
+        let bases = base_words(&wordlist, &rubric);
+        let mutated = apply_mutations(&bases, &rules, MAX_MUTATED);
+        let combined = combine_fragments(&bases, &plan, MAX_COMBINED);
+        let shapes = cluster_shapes(&wordlist, 64);
+        let preferred_shapes = facade.adjudicate_dedup(&shapes).unwrap_or_default();
+        if let Ok((text, _budget)) = facade.estimate(&stats, 0) {
+            println!("Estimation : {text}");
+        }
+        let candidates = materialize(MaterializeInput {
+            wordlist,
+            generated,
+            mutated,
+            combined,
+            rubric,
+            preferred_shapes,
+        });
+        if candidates.is_empty() {
+            return None;
+        }
+        eprintln!("Candidats préparés : {}", candidates.len());
+        Some(crate::engine::MaterializedSource::new(candidates))
+    }
+
     /// Use 9: print a plain-language explanation when one is
     /// available; print nothing extra otherwise.
     pub fn explain(facade: &mut Option<Facade>, request: &DiagnosisRequest) {
@@ -165,6 +222,14 @@ mod assist_app {
     }
 
     pub fn explain(_facade: &mut Option<Facade>, _request: &crate::assist::DiagnosisRequest) {}
+
+    pub fn prepare_candidates(
+        _facade: &mut Option<Facade>,
+        _wordlist: &std::path::Path,
+        _ssid: Option<&str>,
+    ) -> Option<crate::engine::MaterializedSource> {
+        None
+    }
 }
 
 /// Run the application from a parsed `Cli`.
@@ -203,7 +268,15 @@ pub fn run(cli: Cli) -> ExitCode {
 
     if want_crack {
         return match run_crack(
-            &config, wordlist, mask, charset, length, mask_file, ssid, checkpoint,
+            &config,
+            wordlist,
+            mask,
+            charset,
+            length,
+            mask_file,
+            ssid,
+            checkpoint,
+            &mut facade,
         ) {
             Ok(outcome) => match outcome {
                 PipelineOutcome::Found {
@@ -609,6 +682,7 @@ fn run_crack(
     mask_file: Option<std::path::PathBuf>,
     ssid: Option<String>,
     checkpoint: Option<CheckpointOptions>,
+    facade: &mut Option<assist_app::Facade>,
 ) -> Result<PipelineOutcome> {
     let metadata = std::fs::metadata(&config.input)?;
     if metadata.len() > config.limits.max_file_size {
@@ -641,7 +715,15 @@ fn run_crack(
                 } else {
                     None
                 };
-                (Box::new(WordlistSource::open(path)?), identity)
+                if checkpoint_enabled {
+                    (Box::new(WordlistSource::open(path)?), identity)
+                } else if let Some(source) =
+                    assist_app::prepare_candidates(facade, &path, ssid.as_deref())
+                {
+                    (Box::new(source), identity)
+                } else {
+                    (Box::new(WordlistSource::open(path)?), identity)
+                }
             }
             (None, Some(pattern), None, None, None) => {
                 let identity = checkpoint_enabled.then(|| SourceIdentity {
