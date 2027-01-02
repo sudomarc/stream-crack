@@ -16,6 +16,7 @@ pub mod charset;
 pub mod cli;
 pub mod config;
 pub mod crypto;
+pub mod diagnostics;
 pub mod domain;
 pub mod engine;
 pub mod error;

@@ -40,8 +40,9 @@ mod assist_app {
     use std::process::ExitCode;
 
     use crate::assist::{
-        Assist, AssistFailure, DiagnosisRequest, FileKeyStore, KEY_ENTRY_SENTENCE, KeyDecision,
-        KeyStore, KeyringKeyStore, NimTransport, ensure_key,
+        Assist, AssistFailure, CaptureInsightRequest, DiagnosisRequest, FileKeyStore,
+        KEY_ENTRY_SENTENCE, KeyDecision, KeyStore, KeyringKeyStore, NimTransport, NotFoundRequest,
+        ensure_key,
     };
 
     pub type Facade = Assist<NimTransport>;
@@ -204,6 +205,50 @@ mod assist_app {
             Err(_) => {}
         }
     }
+
+    /// Uses 10-12: phrase locally computed diagnostics in one call.
+    pub fn explain_capture(
+        facade: &mut Option<Facade>,
+        diagnostics: &crate::diagnostics::CaptureDiagnostics,
+        timestamps_are_microseconds: bool,
+    ) {
+        let Some(facade) = facade.as_mut() else {
+            return;
+        };
+        let request =
+            CaptureInsightRequest::from_diagnostics(diagnostics, timestamps_are_microseconds);
+        match facade.capture_insight(&request) {
+            Ok(text) => println!("Explication : {text}"),
+            Err(AssistFailure::KeyRefused) => {
+                println!(
+                    "La clé enregistrée a été refusée. Tu peux la remplacer avec --replace-saved-key, ou continuer sans."
+                );
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Use 13: explain an exhausted search from job statistics.
+    pub fn explain_not_found(
+        facade: &mut Option<Facade>,
+        tested: u64,
+        handshakes_tested: usize,
+        source_kind: &str,
+    ) {
+        let Some(facade) = facade.as_mut() else {
+            return;
+        };
+        let request = NotFoundRequest::new(tested, handshakes_tested, source_kind);
+        match facade.explain_not_found(&request) {
+            Ok(text) => println!("Explication : {text}"),
+            Err(AssistFailure::KeyRefused) => {
+                println!(
+                    "La clé enregistrée a été refusée. Tu peux la remplacer avec --replace-saved-key, ou continuer sans."
+                );
+            }
+            Err(_) => {}
+        }
+    }
 }
 
 #[cfg(not(feature = "assist"))]
@@ -222,6 +267,21 @@ mod assist_app {
     }
 
     pub fn explain(_facade: &mut Option<Facade>, _request: &crate::assist::DiagnosisRequest) {}
+
+    pub fn explain_capture(
+        _facade: &mut Option<Facade>,
+        _diagnostics: &crate::diagnostics::CaptureDiagnostics,
+        _timestamps_are_microseconds: bool,
+    ) {
+    }
+
+    pub fn explain_not_found(
+        _facade: &mut Option<Facade>,
+        _tested: u64,
+        _handshakes_tested: usize,
+        _source_kind: &str,
+    ) {
+    }
 
     pub fn prepare_candidates(
         _facade: &mut Option<Facade>,
@@ -266,6 +326,15 @@ pub fn run(cli: Cli) -> ExitCode {
         None => return ExitCode::SUCCESS,
     };
 
+    let source_kind = if wordlist.is_some() {
+        "wordlist"
+    } else if mask.is_some() || mask_file.is_some() {
+        "mask"
+    } else if charset.is_some() {
+        "charset"
+    } else {
+        "stdin"
+    };
     if want_crack {
         return match run_crack(
             &config,
@@ -292,6 +361,12 @@ pub fn run(cli: Cli) -> ExitCode {
                 } => {
                     println!(
                         "RESULT: NOT FOUND — exhausted {tested} candidates across {handshakes_tested} handshake(s)"
+                    );
+                    assist_app::explain_not_found(
+                        &mut facade,
+                        tested,
+                        handshakes_tested,
+                        source_kind,
                     );
                     ExitCode::FAILURE
                 }
@@ -356,8 +431,8 @@ pub fn run(cli: Cli) -> ExitCode {
         };
     }
 
-    match inspect(&config) {
-        Ok(summary) => {
+    match inspect_with_diagnostics(&config) {
+        Ok((summary, diagnostics)) => {
             if let Some(output) = &config.output {
                 if let Err(err) = write_report(&summary, output) {
                     eprintln!("error: {err}");
@@ -365,7 +440,15 @@ pub fn run(cli: Cli) -> ExitCode {
                 }
             } else {
                 print!("{summary}");
-                if !summary.diagnostics.is_empty() || summary.packet_count == 0 {
+                let timestamps_are_microseconds = matches!(summary.format, CaptureFormat::Pcap);
+                print!("{}", diagnostics.render(timestamps_are_microseconds));
+                if !diagnostics.is_empty() {
+                    assist_app::explain_capture(
+                        &mut facade,
+                        &diagnostics,
+                        timestamps_are_microseconds,
+                    );
+                } else if !summary.diagnostics.is_empty() || summary.packet_count == 0 {
                     let request =
                         crate::assist::DiagnosisRequest::from_summary(&summary, "unknown");
                     assist_app::explain(&mut facade, &request);
@@ -386,6 +469,14 @@ pub fn run(cli: Cli) -> ExitCode {
 
 /// Inspect a capture file according to `Config`.
 pub fn inspect(config: &Config) -> Result<CaptureSummary> {
+    inspect_with_diagnostics(config).map(|(summary, _)| summary)
+}
+
+/// Inspect plus local slice-2 diagnostics (uses 10-12), computed in
+/// the same streaming pass. Detection is local; no network here.
+pub fn inspect_with_diagnostics(
+    config: &Config,
+) -> Result<(CaptureSummary, crate::diagnostics::CaptureDiagnostics)> {
     let metadata = std::fs::metadata(&config.input)?;
     if metadata.len() > config.limits.max_file_size {
         return Err(Error::LimitExceeded {
@@ -420,6 +511,7 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
         frames: Vec::new(),
     };
 
+    let mut analyzer = crate::diagnostics::DiagnosticsAnalyzer::new();
     for record in &mut reader {
         let record = record?;
         if summary.packet_count >= config.limits.max_record_count {
@@ -430,6 +522,7 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
                 ),
             });
         }
+        analyzer.feed(record.link_type, &record.payload, record.timestamp);
         summary.packet_count += 1;
         summary.captured_bytes += u64::from(record.caplen);
         summary.offered_bytes += u64::from(record.orig_len);
@@ -462,7 +555,7 @@ pub fn inspect(config: &Config) -> Result<CaptureSummary> {
 
     summary.link_types = reader.link_types();
     summary.diagnostics = reader.diagnostics().to_vec();
-    Ok(summary)
+    Ok((summary, analyzer.finish()))
 }
 
 /// Write a sanitized JSON report of `summary` to `output`.
